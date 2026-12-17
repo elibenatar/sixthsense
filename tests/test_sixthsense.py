@@ -7,6 +7,7 @@ import numpy as np
 
 from src.accompanist import STYLES, Accompanist, build_voicing
 from src.analyzer import AudioAnalyzer, ChordDetection
+from src.band import DRUM_CH, KICK, SNARE, OneManBand
 from src.midi_out import MidiOutput, find_casio_port, midi_to_note_name
 from src.riff_trader import TRADE_MODES, ChordLooper, RiffTrader
 
@@ -286,6 +287,7 @@ class TestSixthSense(unittest.TestCase):
         with MidiOutput(dry_run=True, channel=0) as midi:
             analyzer = AudioAnalyzer(sample_rate=44100, tracking_mode="strum_lock")
             accompanist = Accompanist(style="ballad")
+            band = OneManBand(style="ballad")
             trader = RiffTrader(mode="trade_mirror")
             looper = ChordLooper()
             ctrl = LiveControlState(
@@ -300,6 +302,7 @@ class TestSixthSense(unittest.TestCase):
                 midi=midi,
                 analyzer=analyzer,
                 accompanist=accompanist,
+                band=band,
                 trader=trader,
                 looper=looper,
             )
@@ -348,6 +351,33 @@ class TestSixthSense(unittest.TestCase):
             vels = acc._chord_velocities([60, 64, 67], 72)
             self.assertEqual(len(vels), 3)
             self.assertTrue(all(20 <= v <= 120 for v in vels))
+
+    def test_one_man_band_drives_keys_bass_and_drums_and_cleans_up(self) -> None:
+        with MidiOutput(dry_run=True, channel=0) as midi:
+            band = OneManBand(style="ballad", default_bpm=120.0)
+            det = ChordDetection("G", 7, "maj", 0.9, 0.1, True, 120.0)
+
+            # Beat 1 (step 0): Keys (Ch 1), Acoustic Bass (Ch 2), and Kick+Hat+Crash (Ch 10).
+            status = band.update(det, midi, now=1.0)
+            self.assertIn("ONE MAN BAND", status)
+            self.assertTrue(len(midi.active_notes_for(0)) >= 3)
+            self.assertTrue(len(midi.active_notes_for(1)) == 1)
+            self.assertIn(KICK, midi.active_notes_for(DRUM_CH))
+
+            # Advance two eighth-notes (beat 2 = step 2): Snare hits on Ch 10.
+            band.update(det, midi, now=1.26)
+            band.update(det, midi, now=1.52)
+            self.assertIn(SNARE, midi.active_notes_for(DRUM_CH))
+
+            # Reset silences all channels cleanly (Keys, Bass, and Drums).
+            band.reset(midi)
+            self.assertEqual(len(midi.active_notes_for(0)), 0)
+            self.assertEqual(len(midi.active_notes_for(1)), 0)
+            self.assertEqual(len(midi.active_notes_for(DRUM_CH)), 0)
+
+        # If user puts primary Keys on Ch 2 (index 1), Bass shifts to Ch 3 (index 2).
+        with MidiOutput(dry_run=True, channel=1) as midi_ch2:
+            self.assertEqual(OneManBand.bass_channel(midi_ch2), 2)
 
 
 if __name__ == "__main__":

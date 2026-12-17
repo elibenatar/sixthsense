@@ -1,9 +1,10 @@
-"""MIDI output module for SixthSense (Casio CT-S100 / any USB-MIDI keyboard)."""
+"""MIDI output module for SixthSense (Casio CT-S100 / any multi-channel USB-MIDI keyboard)."""
 
 from __future__ import annotations
 
-from typing import Iterable
 import time
+from typing import Iterable
+
 import mido
 
 NOTE_NAMES = ("C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B")
@@ -15,6 +16,7 @@ VOICES: dict[str, int | None] = {
     "electric_piano": 4,
     "harpsichord": 6,
     "organ": 16,
+    "acoustic_bass": 32,
     "strings": 48,
     "pad": 88,
 }
@@ -42,7 +44,7 @@ def find_casio_port(ports: Iterable[str] | None = None) -> str | None:
 
 
 class MidiOutput:
-    """Manages a MIDI output port with safe note tracking, channel switching, and cleanup."""
+    """Manages a multi-channel MIDI output port with safe note tracking and cleanup."""
 
     def __init__(
         self,
@@ -52,8 +54,10 @@ class MidiOutput:
     ) -> None:
         self.channel = max(0, min(15, int(channel)))
         self.dry_run = dry_run
-        self._active_notes: set[int] = set()
-        self.sustain_down: bool = False
+        # Track active notes per MIDI channel: channel -> set of MIDI note numbers.
+        self._channel_notes: dict[int, set[int]] = {}
+        self._channel_sustain: dict[int, bool] = {}
+        self._touched_channels: set[int] = {self.channel}
         self._port: mido.ports.BaseOutput | None = None
         self.port_name: str = "Dry Run (No MIDI)"
 
@@ -79,10 +83,28 @@ class MidiOutput:
     def __exit__(self, exc_type, exc_val, exc_tb) -> None:
         self.close()
 
+    def _resolve_ch(self, channel: int | None) -> int:
+        ch = self.channel if channel is None else max(0, min(15, int(channel)))
+        self._touched_channels.add(ch)
+        return ch
+
     @property
     def active_notes(self) -> set[int]:
-        """Return a copy of currently sounding MIDI note numbers."""
-        return set(self._active_notes)
+        """Return currently sounding melodic MIDI notes (excludes Ch 10 percussion)."""
+        notes: set[int] = set()
+        for ch, ch_notes in self._channel_notes.items():
+            if ch != 9:
+                notes.update(ch_notes)
+        return notes
+
+    def active_notes_for(self, channel: int) -> set[int]:
+        """Return currently sounding MIDI notes on a specific channel (0-15)."""
+        return set(self._channel_notes.get(channel, set()))
+
+    @property
+    def sustain_down(self) -> bool:
+        """Whether sustain pedal (CC 64) is currently down on the primary channel."""
+        return self._channel_sustain.get(self.channel, False)
 
     def set_port(self, port_name: str | None) -> None:
         """Switch to another MIDI output port (or None for dry-run)."""
@@ -101,17 +123,19 @@ class MidiOutput:
         self._port = mido.open_output(port_name)
 
     def set_channel(self, channel: int) -> None:
-        """Switch MIDI channel (0-15) after safely releasing active notes on the old channel."""
+        """Switch primary MIDI channel (0-15) after safely releasing active notes."""
         next_ch = max(0, min(15, int(channel)))
         if next_ch == self.channel:
             return
         self.all_notes_off()
         self.channel = next_ch
+        self._touched_channels.add(next_ch)
 
-    def set_voice(self, voice: str | int | None) -> None:
-        """Send a General MIDI Program Change, or skip if 'keep' / None."""
+    def set_voice(self, voice: str | int | None, channel: int | None = None) -> None:
+        """Send a General MIDI Program Change on channel (default: primary), or skip if 'keep'."""
         if voice is None:
             return
+        ch = self._resolve_ch(channel)
         if isinstance(voice, str):
             key = voice.lower().strip()
             if key not in VOICES:
@@ -123,40 +147,44 @@ class MidiOutput:
             program = int(voice)
 
         if self._port is not None:
+            self._port.send(mido.Message("program_change", channel=ch, program=program))
+
+    def set_sustain(self, down: bool, channel: int | None = None) -> None:
+        """Send MIDI Sustain Pedal (CC 64): 127 = down, 0 = up."""
+        ch = self._resolve_ch(channel)
+        down = bool(down)
+        if down == self._channel_sustain.get(ch, False) and self._port is not None:
+            return
+        self._channel_sustain[ch] = down
+        if self._port is not None:
             self._port.send(
-                mido.Message("program_change", channel=self.channel, program=program)
+                mido.Message("control_change", channel=ch, control=64, value=127 if down else 0)
             )
 
-    def note_on(self, note: int, velocity: int = 80) -> None:
+    def note_on(self, note: int, velocity: int = 80, channel: int | None = None) -> None:
         """Trigger a MIDI note on."""
+        ch = self._resolve_ch(channel)
         note = max(0, min(127, int(note)))
         velocity = max(1, min(127, int(velocity)))
-        if note in self._active_notes:
-            self.note_off(note)
-        self._active_notes.add(note)
+        active = self._channel_notes.setdefault(ch, set())
+        if note in active:
+            self.note_off(note, channel=ch)
+        active.add(note)
         if self._port is not None:
             self._port.send(
-                mido.Message("note_on", channel=self.channel, note=note, velocity=velocity)
+                mido.Message("note_on", channel=ch, note=note, velocity=velocity)
             )
 
-    def note_off(self, note: int) -> None:
+    def note_off(self, note: int, channel: int | None = None) -> None:
         """Stop a sounding MIDI note."""
+        ch = self._resolve_ch(channel)
         note = max(0, min(127, int(note)))
-        self._active_notes.discard(note)
+        active = self._channel_notes.get(ch)
+        if active is not None:
+            active.discard(note)
         if self._port is not None:
             self._port.send(
-                mido.Message("note_off", channel=self.channel, note=note, velocity=0)
-            )
-
-    def set_sustain(self, down: bool) -> None:
-        """Send MIDI Sustain Pedal (CC 64): 127 = down, 0 = up."""
-        down = bool(down)
-        if down == self.sustain_down and self._port is not None:
-            return
-        self.sustain_down = down
-        if self._port is not None:
-            self._port.send(
-                mido.Message("control_change", channel=self.channel, control=64, value=127 if down else 0)
+                mido.Message("note_off", channel=ch, note=note, velocity=0)
             )
 
     def play_notes(
@@ -165,36 +193,47 @@ class MidiOutput:
         velocity: int = 80,
         velocities: Iterable[int] | None = None,
         roll_sec: float = 0.0,
+        channel: int | None = None,
     ) -> None:
         """Trigger multiple notes simultaneously or with a gentle humanized micro-roll."""
+        ch = self._resolve_ch(channel)
         note_list = list(notes)
         vel_list = list(velocities) if velocities is not None else [velocity] * len(note_list)
         for idx, (note, vel) in enumerate(zip(note_list, vel_list)):
             if idx > 0 and roll_sec > 0.0 and not self.dry_run:
                 time.sleep(roll_sec)
-            self.note_on(note, velocity=vel)
+            self.note_on(note, velocity=vel, channel=ch)
 
-    def stop_notes(self, notes: Iterable[int]) -> None:
+    def stop_notes(self, notes: Iterable[int], channel: int | None = None) -> None:
         """Stop multiple notes simultaneously."""
+        ch = self._resolve_ch(channel)
         for note in notes:
-            self.note_off(note)
+            self.note_off(note, channel=ch)
 
-    def release_active_notes(self) -> None:
+    def release_active_notes(self, channel: int | None = None) -> None:
         """Send clean note_off for active notes without CC 123 (preserves reverb/release tail)."""
-        for note in list(self._active_notes):
-            self.note_off(note)
+        if channel is not None:
+            ch = self._resolve_ch(channel)
+            for note in list(self._channel_notes.get(ch, set())):
+                self.note_off(note, channel=ch)
+            return
+
+        for ch, notes in list(self._channel_notes.items()):
+            for note in list(notes):
+                self.note_off(note, channel=ch)
 
     def all_notes_off(self) -> None:
-        """Panic/reset: lift sustain pedal, silence active notes, and send MIDI All Notes Off (CC 123)."""
-        self.set_sustain(False)
-        self.release_active_notes()
-        if self._port is not None:
-            self._port.send(
-                mido.Message("control_change", channel=self.channel, control=123, value=0)
-            )
+        """Panic/reset: lift sustain pedal, silence active notes, and send CC 123 on all touched channels."""
+        for ch in list(self._touched_channels):
+            self.set_sustain(False, channel=ch)
+            self.release_active_notes(channel=ch)
+            if self._port is not None:
+                self._port.send(
+                    mido.Message("control_change", channel=ch, control=123, value=0)
+                )
 
     def close(self) -> None:
-        """Stop all notes and close the MIDI port."""
+        """Stop all notes across all channels and close the MIDI port."""
         self.all_notes_off()
         if self._port is not None:
             self._port.close()

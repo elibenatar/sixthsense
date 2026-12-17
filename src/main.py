@@ -12,6 +12,7 @@ from rich.live import Live
 from src.accompanist import STYLES, Accompanist, build_voicing
 from src.analyzer import TRACKING_MODES, AudioAnalyzer, ChordDetection
 from src.audio_in import LiveAudioStream, WavAudioStream, list_audio_inputs
+from src.band import OneManBand
 from src.dashboard import render_dashboard
 from src.midi_out import VOICES, MidiOutput, find_casio_port, list_midi_outputs, midi_to_note_name
 from src.riff_trader import TRADE_MODES, ChordLooper, RiffTrader
@@ -21,7 +22,7 @@ try:
 except ImportError:
     msvcrt = None  # type: ignore[assignment]
 
-ALL_MODES = (*TRACKING_MODES, *TRADE_MODES, "teach_loop")
+ALL_MODES = (*TRACKING_MODES, "one_man_band", *TRADE_MODES, "teach_loop")
 VOICE_KEYS = tuple(VOICES.keys())
 GATE_PRESETS = (0.002, 0.004, 0.008, 0.014, 0.020)
 
@@ -42,6 +43,7 @@ class LiveControlState:
         midi: MidiOutput,
         analyzer: AudioAnalyzer,
         accompanist: Accompanist,
+        band: OneManBand,
         trader: RiffTrader,
         looper: ChordLooper,
         humanize: bool = True,
@@ -61,6 +63,7 @@ class LiveControlState:
         self.midi = midi
         self.analyzer = analyzer
         self.accompanist = accompanist
+        self.band = band
         self.trader = trader
         self.looper = looper
         self.should_quit = False
@@ -102,6 +105,7 @@ class LiveControlState:
         if k == "m":
             self.mode_idx = (self.mode_idx + 1) % len(ALL_MODES)
             self.accompanist.reset(self.midi)
+            self.band.reset(self.midi)
             self.trader.reset(self.midi)
             self.looper.reset(self.accompanist, self.midi)
             self.analyzer.tracking_mode = self.mode if self.mode in TRACKING_MODES else "strum_lock"
@@ -111,6 +115,7 @@ class LiveControlState:
         elif k == "s":
             self.style_idx = (self.style_idx + 1) % len(STYLES)
             self.accompanist.style = self.style
+            self.band.style = self.style
             self.notice = f"Style -> {self.style}"
         elif k == "v":
             self.voice_idx = (self.voice_idx + 1) % len(VOICE_KEYS)
@@ -141,14 +146,17 @@ class LiveControlState:
         elif k == "l":
             self.voice_leading = not self.voice_leading
             self.accompanist.voice_leading = self.voice_leading
+            self.band.voice_leading = self.voice_leading
             self.notice = f"Voice Leading -> {'ON' if self.voice_leading else 'OFF'}"
         elif k == "h":
             self.humanize = not self.humanize
             self.accompanist.humanize = self.humanize
+            self.band.humanize = self.humanize
             self.notice = f"Humanize -> {'ON' if self.humanize else 'OFF'}"
         elif k == "u":
             self.sustain_pedal = not self.sustain_pedal
             self.accompanist.sustain_pedal = self.sustain_pedal
+            self.band.sustain_pedal = self.sustain_pedal
             if not self.sustain_pedal:
                 self.midi.set_sustain(False)
             self.notice = f"Sustain Pedal (CC 64) -> {'ON' if self.sustain_pedal else 'OFF'}"
@@ -161,6 +169,7 @@ class LiveControlState:
                 self.notice = "LOOP LOCKED — Solo freely!"
         elif k == "r":
             self.accompanist.reset(self.midi)
+            self.band.reset(self.midi)
             self.trader.reset(self.midi)
             self.looper.reset(self.accompanist, self.midi)
             self.analyzer.reset()
@@ -294,6 +303,12 @@ def main() -> None:
         humanize=not args.no_humanize,
         sustain_pedal=not args.no_sustain,
     )
+    band = OneManBand(
+        style=args.style,
+        voice_leading=not args.no_voice_leading,
+        humanize=not args.no_humanize,
+        sustain_pedal=not args.no_sustain,
+    )
     trader = RiffTrader(mode=args.mode if args.mode in TRADE_MODES else "trade_mirror")
     looper = ChordLooper()
 
@@ -325,6 +340,7 @@ def main() -> None:
                 midi=midi,
                 analyzer=analyzer,
                 accompanist=accompanist,
+                band=band,
                 trader=trader,
                 looper=looper,
                 humanize=not args.no_humanize,
@@ -344,7 +360,12 @@ def main() -> None:
                     status = trader.update(det, midi, now=now)
                     return det, status
 
-                last_trig = trader.last_trigger_time if mode in TRADE_MODES else accompanist.last_trigger_time
+                if mode in TRADE_MODES:
+                    last_trig = trader.last_trigger_time
+                elif mode == "one_man_band":
+                    last_trig = band.last_trigger_time
+                else:
+                    last_trig = accompanist.last_trigger_time
                 det = analyzer.process_chunk(
                     chunk,
                     timestamp=now,
@@ -366,6 +387,8 @@ def main() -> None:
                             detected_midi=det.detected_midi,
                             chroma=det.chroma,
                         )
+                elif mode == "one_man_band":
+                    status = band.update(det, midi, now=now)
                 elif mode == "teach_loop":
                     status = looper.update(det, accompanist, midi, now=now)
                 else:

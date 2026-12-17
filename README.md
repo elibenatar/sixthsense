@@ -46,6 +46,7 @@ Translates detected chords into **voice-led**, **humanized** piano inversions (w
 | `coldplay_pulse` | Driving eighth-note chord pulses with dynamic accents on beats 1 and 3. |
 
 **Interactive Jam Modes (`--mode`):**
+* **One Man Band (`one_man_band`):** Drives 3 instruments simultaneously on your keyboard — **Keys/Chords** (Ch 1), **Acoustic Bass** (Ch 2), and **Drums** (Ch 10: kick on 1 & 3, snare on 2 & 4, hi-hat on 8ths, plus reggae one-drop / blues shuffle / rock variations synced to your style!).
 * **Call-and-Response Trade Riffs (`trade_mirror`, `trade_harmony`, `trade_answer`):** Play a short guitar riff and pause (~0.45s)—SixthSense hands off to the piano to echo it back, harmonize it a 3rd above, or answer with a minor-pentatonic phrase.
 * **Teach & Solo Looper (`teach_loop`):** Strum 4 chords to teach the progression + tempo, then solo freely on guitar while the keyboard loops your backing track.
 
@@ -103,7 +104,7 @@ python -m src.main --wav path\to\guitar.wav --dry-run
 | `--midi-port NAME` | Auto (`Casio`) | MIDI output port name. |
 | `--channel 1..16` | `1` | MIDI channel (`1–16`). |
 | `--style STYLE` | `ballad` | Accompaniment style: `sustained`, `ballad`, `arpeggio`, `bass`, `reggae_skank`, `blues_shuffle`, `alberti`, `coldplay_pulse`. |
-| `--mode MODE` | `strum_lock` | Jam/tracking mode: `strum_lock`, `individual`, `continuous`, `trade_mirror`, `trade_harmony`, `trade_answer`, `teach_loop`. |
+| `--mode MODE` | `strum_lock` | Jam/tracking mode: `strum_lock`, `individual`, `continuous`, `one_man_band`, `trade_mirror`, `trade_harmony`, `trade_answer`, `teach_loop`. |
 | `--voice VOICE` | `piano` | MIDI voice: `keep` (preserve keyboard panel voice), `piano`, `bright_piano`, `electric_piano`, `harpsichord`, `organ`, `strings`, `pad`. |
 | `--gate FLOAT` | `0.004` | Mic noise gate RMS threshold. |
 | `--feedback-guard` | `False` | Enable open-speaker feedback guard (attack blanking + softened-on-strum self-note attenuation). |
