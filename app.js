@@ -19,6 +19,10 @@ const trackingModeSelect = document.getElementById("trackingModeSelect");
 const chordSetSelect = document.getElementById("chordSetSelect");
 const voiceLeadingToggle = document.getElementById("voiceLeadingToggle");
 const voiceLeadingLabel = document.getElementById("voiceLeadingLabel");
+const humanizeToggle = document.getElementById("humanizeToggle");
+const humanizeLabel = document.getElementById("humanizeLabel");
+const sustainToggle = document.getElementById("sustainToggle");
+const sustainLabel = document.getElementById("sustainLabel");
 const feedbackGuardToggle = document.getElementById("feedbackGuardToggle");
 const feedbackGuardLabel = document.getElementById("feedbackGuardLabel");
 const sessionBar = document.getElementById("sessionBar");
@@ -81,7 +85,12 @@ let audioCtx = null;
 let mediaStream = null;
 let analyserNode = null;
 let analyzer = null;
-let accompanist = new WebAccompanist(styleSelect.value, voiceLeadingToggle.checked);
+let accompanist = new WebAccompanist(
+  styleSelect.value,
+  voiceLeadingToggle.checked,
+  humanizeToggle.checked,
+  sustainToggle.checked
+);
 let trader = new WebRiffTrader("trade_mirror");
 let looper = new WebChordLooper(4, 4);
 let output = new WebOutput(null);
@@ -230,7 +239,12 @@ async function start() {
     ? trackingModeSelect.value
     : "strum_lock";
 
-  accompanist = new WebAccompanist(styleSelect.value, voiceLeadingToggle.checked);
+  accompanist = new WebAccompanist(
+    styleSelect.value,
+    voiceLeadingToggle.checked,
+    humanizeToggle.checked,
+    sustainToggle.checked
+  );
   accompanist.feedbackGuard = feedbackGuardToggle.checked;
   trader = new WebRiffTrader(TRADE_MODES.has(trackingModeSelect.value) ? trackingModeSelect.value : "trade_mirror");
   looper = new WebChordLooper(4, 4);
@@ -453,6 +467,17 @@ voiceLeadingToggle.addEventListener("change", () => {
   const on = voiceLeadingToggle.checked;
   voiceLeadingLabel.textContent = on ? "On (closest chord shapes)" : "Off (root position)";
   accompanist.voiceLeading = on;
+});
+humanizeToggle.addEventListener("change", () => {
+  const on = humanizeToggle.checked;
+  humanizeLabel.textContent = on ? "On (natural micro-roll & touch)" : "Off (exact grid & flat velocity)";
+  accompanist.humanize = on;
+});
+sustainToggle.addEventListener("change", () => {
+  const on = sustainToggle.checked;
+  sustainLabel.textContent = on ? "On (clears cleanly per chord)" : "Off (dry piano notes)";
+  accompanist.sustainPedal = on;
+  if (!on) output.setSustain(false, 0);
 });
 feedbackGuardToggle.addEventListener("change", () => {
   const on = feedbackGuardToggle.checked;
