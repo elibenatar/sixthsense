@@ -60,6 +60,8 @@ _LABELS, _TEMPLATE_MATRIX, _IN_CHORD_MASK = _build_templates()
 _OUT_CHORD_MASK = 1.0 - _IN_CHORD_MASK
 _ROOTS = np.array([item[1] for item in _LABELS], dtype=np.int32)
 _BIASES = np.array([item[3] for item in _LABELS], dtype=np.float32)
+_IS_SEVENTH = np.array([item[2] == "7" for item in _LABELS], dtype=bool)
+_LABEL_TO_IDX = {item[0]: idx for idx, item in enumerate(_LABELS)}
 
 
 class AudioAnalyzer:
@@ -70,16 +72,22 @@ class AudioAnalyzer:
         sample_rate: int = 44100,
         window_size: int = 4096,
         noise_floor: float = 0.004,
-        min_confidence: float = 0.52,
-        stability_frames: int = 2,
+        min_confidence: float = 0.55,
+        hold_sec: float = 0.13,
+        strum_settle_sec: float = 0.045,
+        hysteresis: float = 0.08,
         feedback_guard: bool = False,
+        include_sevenths: bool = False,
     ) -> None:
         self.sample_rate = sample_rate
         self.window_size = window_size
         self.noise_floor = noise_floor
         self.min_confidence = min_confidence
-        self.stability_frames = stability_frames
+        self.hold_sec = hold_sec
+        self.strum_settle_sec = strum_settle_sec
+        self.hysteresis = hysteresis
         self.feedback_guard = feedback_guard
+        self.include_sevenths = include_sevenths
 
         self._buffer = np.zeros(window_size, dtype=np.float32)
         self._hann = np.hanning(window_size).astype(np.float32)
@@ -91,12 +99,13 @@ class AudioAnalyzer:
 
         self._chroma_smooth = np.zeros(12, dtype=np.float32)
         self._prev_rms = 0.0
+        self._last_time: float | None = None
         self._last_strum_time = -10.0
         self._strum_times: deque[float] = deque(maxlen=12)
         self._elapsed_time = 0.0
 
         self._candidate_label: str | None = None
-        self._candidate_count = 0
+        self._candidate_since: float = 0.0
         self._stable_chord: tuple[str, int, str] | None = None
 
     def reset(self) -> None:
@@ -104,11 +113,12 @@ class AudioAnalyzer:
         self._buffer.fill(0.0)
         self._chroma_smooth.fill(0.0)
         self._prev_rms = 0.0
+        self._last_time = None
         self._last_strum_time = -10.0
         self._strum_times.clear()
         self._elapsed_time = 0.0
         self._candidate_label = None
-        self._candidate_count = 0
+        self._candidate_since = 0.0
         self._stable_chord = None
 
     def _estimate_bpm(self) -> float | None:
@@ -142,6 +152,9 @@ class AudioAnalyzer:
         else:
             now = timestamp
 
+        dt = 0.046 if self._last_time is None else max(0.005, min(0.12, now - self._last_time))
+        self._last_time = now
+
         if n >= self.window_size:
             self._buffer[:] = chunk[-self.window_size :]
         else:
@@ -157,17 +170,19 @@ class AudioAnalyzer:
             not in_blanking
             and rms > self.noise_floor * 1.8
             and rms > self._prev_rms * 1.45
-            and (now - self._last_strum_time) > 0.12
+            and (now - self._last_strum_time) > 0.14
         ):
             strum_detected = True
             self._last_strum_time = now
             self._strum_times.append(now)
+            # Clear stale chroma so the new strum rings cleanly after settle delay.
+            self._chroma_smooth *= 0.25
         self._prev_rms = 0.65 * self._prev_rms + 0.35 * rms
 
         if rms < self.noise_floor:
-            self._chroma_smooth *= 0.60
+            decay = float(np.exp(-dt / 0.08))
+            self._chroma_smooth *= decay
             self._candidate_label = None
-            self._candidate_count = 0
             return ChordDetection(
                 chord_name=None,
                 root=None,
@@ -217,16 +232,17 @@ class AudioAnalyzer:
             for pc in sounding_pcs:
                 chroma[pc] *= 0.55
 
-        # Fast snap on strum, responsive smoothing while sustaining.
-        alpha = 0.88 if strum_detected else 0.45
+        # Time-normalized exponential smoothing (frame-rate independent).
+        tau = 0.065
+        alpha = float(1.0 - np.exp(-dt / tau))
         self._chroma_smooth = (1.0 - alpha) * self._chroma_smooth + alpha * chroma
 
         norm = float(np.linalg.norm(self._chroma_smooth))
         if norm <= 1e-6:
             return ChordDetection(
-                chord_name=None,
-                root=None,
-                quality=None,
+                chord_name=self._stable_chord[0] if self._stable_chord else None,
+                root=self._stable_chord[1] if self._stable_chord else None,
+                quality=self._stable_chord[2] if self._stable_chord else None,
                 confidence=0.0,
                 rms=rms,
                 strum_detected=strum_detected,
@@ -239,9 +255,32 @@ class AudioAnalyzer:
         bass_bonus = np.where(_ROOTS == bass_pc, 0.12, 0.0) if bass_pc >= 0 else 0.0
         scores = np.clip(dots - out_penalties + bass_bonus + _BIASES, 0.0, 1.0)
 
+        if not self.include_sevenths:
+            scores = np.where(_IS_SEVENTH, -1.0, scores)
+
+        # Hysteresis: give the currently active chord a stickiness bonus to prevent flicker.
+        since_strum = now - self._last_strum_time
+        if self._stable_chord is not None:
+            stable_idx = _LABEL_TO_IDX.get(self._stable_chord[0])
+            if stable_idx is not None and scores[stable_idx] >= 0.0:
+                margin = 0.03 if since_strum < 0.25 else self.hysteresis
+                scores[stable_idx] = min(1.0, scores[stable_idx] + margin)
+
         best_idx = int(np.argmax(scores))
         confidence = float(scores[best_idx])
         best_label, best_root, best_quality, _ = _LABELS[best_idx]
+
+        # Wait briefly right after a strum for pick-click noise to settle before switching.
+        if since_strum < self.strum_settle_sec:
+            return ChordDetection(
+                chord_name=self._stable_chord[0] if self._stable_chord else None,
+                root=self._stable_chord[1] if self._stable_chord else None,
+                quality=self._stable_chord[2] if self._stable_chord else None,
+                confidence=confidence,
+                rms=rms,
+                strum_detected=strum_detected,
+                bpm=self._estimate_bpm(),
+            )
 
         if confidence < self.min_confidence:
             return ChordDetection(
@@ -254,18 +293,15 @@ class AudioAnalyzer:
                 bpm=self._estimate_bpm(),
             )
 
-        if best_label == self._candidate_label:
-            self._candidate_count += 1
-        else:
+        if best_label != self._candidate_label:
             self._candidate_label = best_label
-            self._candidate_count = 1
+            self._candidate_since = now
 
-        if strum_detected or self._candidate_count >= self.stability_frames:
+        required_hold = 0.065 if since_strum < 0.30 else self.hold_sec
+        if (now - self._candidate_since) >= required_hold or self._stable_chord is None:
             self._stable_chord = (best_label, best_root, best_quality)
 
-        chord_name, root, quality = (
-            self._stable_chord if self._stable_chord else (best_label, best_root, best_quality)
-        )
+        chord_name, root, quality = self._stable_chord
         return ChordDetection(
             chord_name=chord_name,
             root=root,

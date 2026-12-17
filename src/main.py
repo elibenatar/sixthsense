@@ -35,6 +35,11 @@ def _parse_args() -> argparse.Namespace:
         action="store_true",
         help="Enable open-speaker feedback guard (piano-attack blanking + self-note attenuation).",
     )
+    parser.add_argument(
+        "--sevenths",
+        action="store_true",
+        help="Include dominant 7th chords in detection (default: Major/Minor triads only).",
+    )
     parser.add_argument("--no-ui", action="store_true", help="Disable the Rich live dashboard and print plain logs.")
     return parser.parse_args()
 
@@ -94,6 +99,7 @@ def main() -> None:
         sample_rate=44100,
         noise_floor=args.gate,
         feedback_guard=args.feedback_guard,
+        include_sevenths=args.sevenths,
     )
     accompanist = Accompanist(style=args.style)
 

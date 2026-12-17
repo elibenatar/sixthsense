@@ -118,6 +118,25 @@ class TestSixthSense(unittest.TestCase):
         self.assertIsNotNone(det)
         self.assertEqual(det.chord_name, "C")
 
+    def test_time_based_hold_prevents_brief_glitch_flicker(self) -> None:
+        sr = 44100
+        block = 2048
+        analyzer = AudioAnalyzer(sample_rate=sr, hold_sec=0.15)
+        g_audio = _synthesize_chord([43, 47, 50, 55], duration_s=0.35, sr=sr)
+        em_audio = _synthesize_chord([40, 47, 52, 55, 59], duration_s=0.05, sr=sr)
+
+        t = 1.0
+        det = None
+        for i in range(0, len(g_audio) - block + 1, block):
+            det = analyzer.process_chunk(g_audio[i : i + block], timestamp=t)
+            t += block / sr
+        self.assertIsNotNone(det)
+        self.assertEqual(det.chord_name, "G")
+
+        # A single 46ms blip of Em should NOT flip the locked G chord.
+        det_blip = analyzer.process_chunk(em_audio[:block], timestamp=t)
+        self.assertEqual(det_blip.chord_name, "G")
+
 
 if __name__ == "__main__":
     unittest.main()
