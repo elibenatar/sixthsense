@@ -30,6 +30,11 @@ def _parse_args() -> argparse.Namespace:
     parser.add_argument("--voice", choices=tuple(VOICES.keys()), default="piano", help="MIDI instrument voice.")
     parser.add_argument("--dry-run", action="store_true", help="Run without opening a physical MIDI output port.")
     parser.add_argument("--gate", type=float, default=0.004, help="Mic noise gate RMS threshold (default: 0.004).")
+    parser.add_argument(
+        "--feedback-guard",
+        action="store_true",
+        help="Enable open-speaker feedback guard (piano-attack blanking + self-note attenuation).",
+    )
     parser.add_argument("--no-ui", action="store_true", help="Disable the Rich live dashboard and print plain logs.")
     return parser.parse_args()
 
@@ -85,7 +90,11 @@ def main() -> None:
     if audio_device is not None and audio_device.isdigit():
         audio_device = int(audio_device)
 
-    analyzer = AudioAnalyzer(sample_rate=44100, noise_floor=args.gate)
+    analyzer = AudioAnalyzer(
+        sample_rate=44100,
+        noise_floor=args.gate,
+        feedback_guard=args.feedback_guard,
+    )
     accompanist = Accompanist(style=args.style)
 
     with MidiOutput(port_name=args.midi_port, dry_run=args.dry_run) as midi:
@@ -100,7 +109,12 @@ def main() -> None:
             initial = ChordDetection(None, None, None, 0.0, 0.0, False, None)
 
             def step(chunk, sim_time: float | None = None) -> ChordDetection:
-                det = analyzer.process_chunk(chunk, timestamp=sim_time)
+                det = analyzer.process_chunk(
+                    chunk,
+                    timestamp=sim_time,
+                    active_midi_notes=midi.active_notes,
+                    last_piano_trigger_time=accompanist.last_trigger_time,
+                )
                 accompanist.update(det, midi, now=sim_time)
                 return det
 

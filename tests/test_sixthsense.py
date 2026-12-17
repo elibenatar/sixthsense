@@ -88,6 +88,36 @@ class TestSixthSense(unittest.TestCase):
         self.assertEqual(bass, 48)
         self.assertEqual(chord, [60, 64, 67])
 
+    def test_feedback_guard_blanks_piano_attack_and_allows_chord_change(self) -> None:
+        sr = 44100
+        block = 2048
+        analyzer = AudioAnalyzer(sample_rate=sr, feedback_guard=True)
+
+        # Within 160ms of a piano trigger, a sudden loudness spike should NOT register as a strum.
+        loud_g = _synthesize_chord([43, 47, 50, 55], duration_s=0.1, sr=sr)
+        det_blanked = analyzer.process_chunk(
+            loud_g[:block],
+            timestamp=1.05,
+            active_midi_notes={43, 67, 71, 74},
+            last_piano_trigger_time=1.00,
+        )
+        self.assertFalse(det_blanked.strum_detected)
+
+        # Even if piano is holding G (43, 67, 71, 74), a mixed G(soft)+C(guitar) should detect C.
+        guitar_c = _synthesize_chord([48, 52, 55, 60], duration_s=0.35, sr=sr)
+        bleed_g = _synthesize_chord([43, 67, 71, 74], duration_s=0.35, sr=sr) * 0.65
+        mixed = (guitar_c + bleed_g).astype(np.float32)
+        det = None
+        for i in range(0, len(mixed) - block + 1, block):
+            det = analyzer.process_chunk(
+                mixed[i : i + block],
+                timestamp=2.0 + i / sr,
+                active_midi_notes={43, 67, 71, 74},
+                last_piano_trigger_time=1.0,
+            )
+        self.assertIsNotNone(det)
+        self.assertEqual(det.chord_name, "C")
+
 
 if __name__ == "__main__":
     unittest.main()

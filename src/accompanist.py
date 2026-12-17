@@ -47,6 +47,7 @@ class Accompanist:
         self._current_quality: str | None = None
         self._last_sound_time: float = time.monotonic()
         self._last_step_time: float = 0.0
+        self.last_trigger_time: float = -10.0
         self._step_index: int = 0
 
     def update(
@@ -76,6 +77,7 @@ class Accompanist:
             self._step_index = 0
             self._trigger_step(midi, is_new_chord=True)
             self._last_step_time = now
+            self.last_trigger_time = now
             return
 
         bpm = detection.bpm or self.default_bpm
@@ -85,10 +87,12 @@ class Accompanist:
         if detection.strum_detected and self.style in ("sustained", "ballad"):
             self._trigger_step(midi, is_new_chord=False)
             self._last_step_time = now
+            self.last_trigger_time = now
             self._step_index += 1
         elif self.style != "sustained" and (now - self._last_step_time) >= subdivision:
             self._trigger_step(midi, is_new_chord=False)
             self._last_step_time = now
+            self.last_trigger_time = now
             self._step_index += 1
 
     def _trigger_step(self, midi: MidiOutput, is_new_chord: bool) -> None:

@@ -72,12 +72,14 @@ class AudioAnalyzer:
         noise_floor: float = 0.004,
         min_confidence: float = 0.52,
         stability_frames: int = 2,
+        feedback_guard: bool = False,
     ) -> None:
         self.sample_rate = sample_rate
         self.window_size = window_size
         self.noise_floor = noise_floor
         self.min_confidence = min_confidence
         self.stability_frames = stability_frames
+        self.feedback_guard = feedback_guard
 
         self._buffer = np.zeros(window_size, dtype=np.float32)
         self._hann = np.hanning(window_size).astype(np.float32)
@@ -125,7 +127,13 @@ class AudioAnalyzer:
             bpm /= 2.0
         return round(bpm, 1)
 
-    def process_chunk(self, chunk: np.ndarray, timestamp: float | None = None) -> ChordDetection:
+    def process_chunk(
+        self,
+        chunk: np.ndarray,
+        timestamp: float | None = None,
+        active_midi_notes: set[int] | None = None,
+        last_piano_trigger_time: float = -10.0,
+    ) -> ChordDetection:
         """Analyze one mono float32 audio chunk and return the detected musical state."""
         n = len(chunk)
         if timestamp is None:
@@ -143,9 +151,11 @@ class AudioAnalyzer:
         # Compute RMS over the most recent ~21ms for fast strum onset response.
         recent = chunk[-min(1024, n) :]
         rms = float(np.sqrt(np.mean(np.square(recent, dtype=np.float64))))
+        in_blanking = self.feedback_guard and (now - last_piano_trigger_time) < 0.16
         strum_detected = False
         if (
-            rms > self.noise_floor * 1.8
+            not in_blanking
+            and rms > self.noise_floor * 1.8
             and rms > self._prev_rms * 1.45
             and (now - self._last_strum_time) > 0.12
         ):
@@ -200,6 +210,12 @@ class AudioAnalyzer:
                 if idx <= self._bass_max_bin and v > bass_peak_db:
                     bass_peak_db = v
                     bass_pc = pc
+
+        # Attenuate pitch classes currently sounding on the piano to prevent self-locking.
+        if self.feedback_guard and active_midi_notes:
+            sounding_pcs = {note % 12 for note in active_midi_notes}
+            for pc in sounding_pcs:
+                chroma[pc] *= 0.55
 
         # Fast snap on strum, responsive smoothing while sustaining.
         alpha = 0.88 if strum_detected else 0.45
