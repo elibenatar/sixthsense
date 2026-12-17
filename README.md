@@ -1,6 +1,8 @@
 # SixthSense
 
-**SixthSense** is a real-time guitar-to-piano accompaniment engine written in Python. It listens to your guitar through a microphone or USB audio interface, detects chords, strums, and tempo in real time, and sends automated piano accompaniment over USB-MIDI to a **Casio Casiotone CT-S100** (or any class-compliant USB-MIDI keyboard).
+**SixthSense** is a real-time guitar-to-piano accompaniment engine written in Python. It listens to your guitar through a microphone or USB audio interface, detects chords, strums, riffs, and tempo in real time, and sends automated piano accompaniment over USB-MIDI to a **Casio Casiotone CT-S100** (or any class-compliant USB-MIDI keyboard).
+
+> **Try it in your browser (no install needed):** https://elibenatar.github.io/sixthsense/ *(Chrome / Edge for Web MIDI, or any browser with built-in synth)*
 
 ![SixthSense Terminal Dashboard](docs/dashboard-preview.svg)
 
@@ -26,22 +28,28 @@ flowchart LR
 * **Offline Mode (`WavAudioStream`):** Streams a `.wav` file chunk-by-chunk (at real-time speed or full speed with `--fast`) so you can test and tune chord detection without re-playing your guitar.
 
 ### 2. Real-Time DSP Analysis (`src/analyzer.py`)
-* **Rolling FFT Window:** Incoming chunks feed an `8192`-sample rolling buffer (~186 ms) multiplied by a Hann window, giving ~5.4 Hz frequency resolution to separate notes down to low guitar E2 (`82.4 Hz`).
-* **12-Bin Chromagram:** FFT magnitudes in the guitar range (`75 Hz – 1200 Hz`) are mapped to the 12 pitch classes (`C` through `B`) and smoothed exponentially (faster attack on strums, smooth decay while ringing).
-* **Chord Template Matching:** The normalized chromagram is scored against Major, Minor, and Dominant 7th templates across all 12 roots, with root weighting and frame-stability hysteresis so chords don't flicker.
-* **Strum & Tempo Tracking:** Sudden RMS energy jumps (with a `160 ms` cooldown) register as strums. Median inter-strum intervals estimate your live BPM (clamped to `60–170 BPM`).
+* **Rolling FFT Window:** Incoming chunks feed a `4096`-sample rolling buffer (~93 ms) multiplied by a Hann window, with dB-domain dynamic noise-floor rejection and local peak picking using parabolic frequency interpolation.
+* **12-Bin Chromagram + Bass-Root Boost:** Spectral peaks in the guitar range (`75 Hz – 1400 Hz`) are mapped to the 12 pitch classes (`C` through `B`), with time-normalized smoothing, an out-of-chord penalty, and bass-root weighting (`75 – 230 Hz`).
+* **Tracking Modes & Anti-Flicker:** Supports `strum_lock` (locks between strums), `individual` (blocks strum jumps for fingerpicking), and `continuous`—with post-strum settle delay, hysteresis stickiness, and optional `--feedback-guard` for open speakers.
+* **Monophonic Pitch & Tempo Tracking:** Extracts fundamental pitch for Call-and-Response **Trade Riffs**, and estimates live BPM from recent strum intervals (`60–170 BPM`).
 
-### 3. Accompaniment Engine (`src/accompanist.py`)
-Translates the detected chord, strum, and BPM into piano voicings (warm bass root in `G2–G3` + triad/7th in `C4+`) using one of four styles:
+### 3. Accompaniment Engine, Trade Riffs & Looper (`src/accompanist.py`, `src/riff_trader.py`)
+Translates detected chords into **voice-led** piano inversions (choosing the closest chord shape around Middle C–E5 with warm bass in `G#2–G3`) across **8 styles**:
 
 | Style | Behavior |
 | :--- | :--- |
 | `sustained` | Plays and holds the bass root + chord voicing until the chord changes. |
 | `ballad` | Plays bass + chord on beat 1 and gentle chord pulses on subsequent beats/strums. |
-| `arpeggio` | Cycles through `[bass, root, 3rd, 5th, octave]` on eighth-note subdivisions. |
+| `arpeggio` | Cycles through `[bass, ...voicing, top+octave]` on eighth-note subdivisions. |
 | `bass` | Alternates root and fifth bass notes in time with the beat. |
+| `reggae_skank` | Crisp staccato off-beat chord chops with deep bass hits on beat 1. |
+| `blues_shuffle` | Swung 60/40 boogie (`Root+5th → Root+6th`) with honky-tonk chord stabs. |
+| `alberti` | Rolling `Root → 5th → 3rd → 5th` pop/classical eighth-note pattern. |
+| `coldplay_pulse` | Driving eighth-note chord pulses with dynamic accents on beats 1 and 3. |
 
-If the guitar goes silent for longer than the timeout (`1.4s`), all active piano notes are automatically silenced.
+**Interactive Jam Modes (`--mode`):**
+* **Call-and-Response Trade Riffs (`trade_mirror`, `trade_harmony`, `trade_answer`):** Play a short guitar riff and pause (~0.45s)—SixthSense hands off to the piano to echo it back, harmonize it a 3rd above, or answer with a minor-pentatonic phrase.
+* **Teach & Solo Looper (`teach_loop`):** Strum 4 chords to teach the progression + tempo, then solo freely on guitar while the keyboard loops your backing track.
 
 ### 4. Safe USB-MIDI Output (`src/midi_out.py`)
 * Automatically detects `CASIO USB-MIDI` (or lets you pick any port with `--midi-port`).
@@ -95,10 +103,15 @@ python -m src.main --wav path\to\guitar.wav --dry-run
 | `--fast` | `False` | Process `--wav` as fast as possible without real-time sleep. |
 | `--audio-device ID` | Default | Audio input device index or name. |
 | `--midi-port NAME` | Auto (`Casio`) | MIDI output port name. |
-| `--style STYLE` | `ballad` | Accompaniment style: `sustained`, `ballad`, `arpeggio`, `bass`. |
+| `--style STYLE` | `ballad` | Accompaniment style: `sustained`, `ballad`, `arpeggio`, `bass`, `reggae_skank`, `blues_shuffle`, `alberti`, `coldplay_pulse`. |
+| `--mode MODE` | `strum_lock` | Jam/tracking mode: `strum_lock`, `individual`, `continuous`, `trade_mirror`, `trade_harmony`, `trade_answer`, `teach_loop`. |
 | `--voice VOICE` | `piano` | MIDI voice: `piano`, `bright_piano`, `electric_piano`, `harpsichord`, `organ`, `strings`, `pad`. |
+| `--gate FLOAT` | `0.004` | Mic noise gate RMS threshold. |
+| `--feedback-guard` | `False` | Enable open-speaker feedback guard (attack blanking + self-note attenuation). |
+| `--sevenths` | `False` | Include dominant 7th chords (default: Major/Minor triads only). |
+| `--no-voice-leading` | `False` | Disable smooth chord inversion voice leading. |
 | `--dry-run` | `False` | Run without opening a physical MIDI output port. |
-| `--no-ui` | `False` | Print plain text chord updates instead of the Rich terminal dashboard. |
+| `--no-ui` | `False` | Print plain text updates instead of the Rich terminal dashboard. |
 
 ---
 
@@ -108,4 +121,4 @@ python -m src.main --wav path\to\guitar.wav --dry-run
 python -m unittest discover -s tests -v
 ```
 
-Tests verify MIDI helper utilities, synthesized chord detection (`C`, `G`, `Am`, `F`), silence handling, and all four accompaniment styles.
+Tests verify MIDI helpers, chord detection, feedback guard, time-based hysteresis, strum-lock/individual modes, smooth voice leading, all 8 accompaniment styles, all 3 Trade Riffs modes, and the 4-chord looper.
