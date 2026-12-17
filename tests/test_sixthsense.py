@@ -42,6 +42,8 @@ class TestSixthSense(unittest.TestCase):
             ("G", [43, 47, 50, 55]),
             ("Am", [45, 48, 52, 57]),
             ("F", [41, 45, 48, 53]),
+            ("Em", [40, 47, 52, 55, 59]),
+            ("D", [50, 57, 62, 66]),
         ]
 
         for expected, notes in cases:

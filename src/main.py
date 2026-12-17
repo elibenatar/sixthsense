@@ -29,6 +29,7 @@ def _parse_args() -> argparse.Namespace:
     parser.add_argument("--style", choices=STYLES, default="ballad", help="Piano accompaniment style.")
     parser.add_argument("--voice", choices=tuple(VOICES.keys()), default="piano", help="MIDI instrument voice.")
     parser.add_argument("--dry-run", action="store_true", help="Run without opening a physical MIDI output port.")
+    parser.add_argument("--gate", type=float, default=0.004, help="Mic noise gate RMS threshold (default: 0.004).")
     parser.add_argument("--no-ui", action="store_true", help="Disable the Rich live dashboard and print plain logs.")
     return parser.parse_args()
 
@@ -84,7 +85,7 @@ def main() -> None:
     if audio_device is not None and audio_device.isdigit():
         audio_device = int(audio_device)
 
-    analyzer = AudioAnalyzer(sample_rate=44100)
+    analyzer = AudioAnalyzer(sample_rate=44100, noise_floor=args.gate)
     accompanist = Accompanist(style=args.style)
 
     with MidiOutput(port_name=args.midi_port, dry_run=args.dry_run) as midi:

@@ -13,7 +13,7 @@ from src.midi_out import NOTE_NAMES
 CHORD_TEMPLATES: dict[str, tuple[tuple[int, float], ...]] = {
     "maj": ((0, 1.0), (4, 0.85), (7, 0.90)),
     "min": ((0, 1.0), (3, 0.85), (7, 0.90)),
-    "7": ((0, 1.0), (4, 0.80), (7, 0.85), (10, 0.70)),
+    "7": ((0, 1.0), (4, 0.80), (7, 0.85), (10, 0.75)),
 }
 
 
@@ -30,27 +30,36 @@ class ChordDetection:
     bpm: float | None
 
 
-def _build_template_matrix() -> tuple[list[tuple[str, int, str]], np.ndarray]:
-    """Precompute normalized 12-bin chord template vectors for all 12 roots."""
-    labels: list[tuple[str, int, str]] = []
+def _build_templates() -> tuple[list[tuple[str, int, str, float]], np.ndarray, np.ndarray]:
+    """Precompute normalized 12-bin chord template vectors and in-chord masks."""
+    labels: list[tuple[str, int, str, float]] = []
     vectors: list[np.ndarray] = []
+    masks: list[np.ndarray] = []
 
     for root in range(12):
         for quality, intervals in CHORD_TEMPLATES.items():
             vec = np.zeros(12, dtype=np.float32)
+            mask = np.zeros(12, dtype=np.float32)
             for semitone, weight in intervals:
-                vec[(root + semitone) % 12] = weight
+                pc = (root + semitone) % 12
+                vec[pc] = weight
+                mask[pc] = 1.0
             norm = float(np.linalg.norm(vec))
             if norm > 0:
                 vec /= norm
             suffix = "" if quality == "maj" else ("m" if quality == "min" else quality)
-            labels.append((f"{NOTE_NAMES[root]}{suffix}", root, quality))
+            bias = -0.05 if quality == "7" else 0.0
+            labels.append((f"{NOTE_NAMES[root]}{suffix}", root, quality, bias))
             vectors.append(vec)
+            masks.append(mask)
 
-    return labels, np.vstack(vectors)
+    return labels, np.vstack(vectors), np.vstack(masks)
 
 
-_LABELS, _TEMPLATE_MATRIX = _build_template_matrix()
+_LABELS, _TEMPLATE_MATRIX, _IN_CHORD_MASK = _build_templates()
+_OUT_CHORD_MASK = 1.0 - _IN_CHORD_MASK
+_ROOTS = np.array([item[1] for item in _LABELS], dtype=np.int32)
+_BIASES = np.array([item[3] for item in _LABELS], dtype=np.float32)
 
 
 class AudioAnalyzer:
@@ -59,9 +68,9 @@ class AudioAnalyzer:
     def __init__(
         self,
         sample_rate: int = 44100,
-        window_size: int = 8192,
-        noise_floor: float = 0.008,
-        min_confidence: float = 0.62,
+        window_size: int = 4096,
+        noise_floor: float = 0.004,
+        min_confidence: float = 0.52,
         stability_frames: int = 2,
     ) -> None:
         self.sample_rate = sample_rate
@@ -73,12 +82,10 @@ class AudioAnalyzer:
         self._buffer = np.zeros(window_size, dtype=np.float32)
         self._hann = np.hanning(window_size).astype(np.float32)
 
-        freqs = np.fft.rfftfreq(window_size, d=1.0 / sample_rate)
-        valid = (freqs >= 75.0) & (freqs <= 1200.0)
-        self._valid_mask = valid
-        valid_freqs = freqs[valid]
-        midi_bins = np.round(69.0 + 12.0 * np.log2(valid_freqs / 440.0)).astype(int)
-        self._pitch_classes = midi_bins % 12
+        self._freq_step = sample_rate / window_size
+        self._min_bin = max(2, int(np.floor(75.0 / self._freq_step)))
+        self._max_bin = min(window_size // 2 - 2, int(np.ceil(1400.0 / self._freq_step)))
+        self._bass_max_bin = min(self._max_bin, int(np.ceil(230.0 / self._freq_step)))
 
         self._chroma_smooth = np.zeros(12, dtype=np.float32)
         self._prev_rms = 0.0
@@ -133,20 +140,22 @@ class AudioAnalyzer:
             self._buffer = np.roll(self._buffer, -n)
             self._buffer[-n:] = chunk
 
-        rms = float(np.sqrt(np.mean(np.square(chunk, dtype=np.float64))))
+        # Compute RMS over the most recent ~21ms for fast strum onset response.
+        recent = chunk[-min(1024, n) :]
+        rms = float(np.sqrt(np.mean(np.square(recent, dtype=np.float64))))
         strum_detected = False
         if (
-            rms > self.noise_floor * 2.0
-            and rms > self._prev_rms * 1.75
-            and (now - self._last_strum_time) > 0.16
+            rms > self.noise_floor * 1.8
+            and rms > self._prev_rms * 1.45
+            and (now - self._last_strum_time) > 0.12
         ):
             strum_detected = True
             self._last_strum_time = now
             self._strum_times.append(now)
-        self._prev_rms = 0.7 * self._prev_rms + 0.3 * rms
+        self._prev_rms = 0.65 * self._prev_rms + 0.35 * rms
 
         if rms < self.noise_floor:
-            self._chroma_smooth *= 0.75
+            self._chroma_smooth *= 0.60
             self._candidate_label = None
             self._candidate_count = 0
             return ChordDetection(
@@ -160,17 +169,44 @@ class AudioAnalyzer:
             )
 
         spectrum = np.abs(np.fft.rfft(self._buffer * self._hann))
-        valid_mag = spectrum[self._valid_mask]
+        mag_db = 20.0 * np.log10(np.maximum(spectrum, 1e-9))
 
+        band_db = mag_db[self._min_bin : self._max_bin + 1]
+        avg_db = float(np.mean(band_db))
+        max_db = float(np.max(band_db))
+        peak_threshold_db = max(avg_db + 6.0, max_db - 28.0)
+
+        # Local spectral peak picking with parabolic frequency interpolation.
         chroma = np.zeros(12, dtype=np.float32)
-        np.add.at(chroma, self._pitch_classes, valid_mag)
+        bass_pc = -1
+        bass_peak_db = -120.0
 
-        # Fast attack on strum, smooth decay while ringing.
-        alpha = 0.65 if strum_detected else 0.35
+        for idx in range(self._min_bin, self._max_bin + 1):
+            v = float(mag_db[idx])
+            if v < peak_threshold_db:
+                continue
+            left = float(mag_db[idx - 1])
+            right = float(mag_db[idx + 1])
+            if v >= left and v >= right:
+                denom = left - 2.0 * v + right
+                delta = 0.5 * (left - right) / denom if abs(denom) > 1e-6 else 0.0
+                delta = max(-0.5, min(0.5, delta))
+                freq = (idx + delta) * self._freq_step
+                midi = int(round(69.0 + 12.0 * np.log2(freq / 440.0)))
+                pc = midi % 12
+                weight = 10.0 ** ((v - peak_threshold_db) / 20.0)
+                chroma[pc] += weight
+
+                if idx <= self._bass_max_bin and v > bass_peak_db:
+                    bass_peak_db = v
+                    bass_pc = pc
+
+        # Fast snap on strum, responsive smoothing while sustaining.
+        alpha = 0.88 if strum_detected else 0.45
         self._chroma_smooth = (1.0 - alpha) * self._chroma_smooth + alpha * chroma
 
         norm = float(np.linalg.norm(self._chroma_smooth))
-        if norm <= 1e-8:
+        if norm <= 1e-6:
             return ChordDetection(
                 chord_name=None,
                 root=None,
@@ -182,10 +218,14 @@ class AudioAnalyzer:
             )
 
         chroma_unit = self._chroma_smooth / norm
-        scores = _TEMPLATE_MATRIX @ chroma_unit
+        dots = _TEMPLATE_MATRIX @ chroma_unit
+        out_penalties = (_OUT_CHORD_MASK @ chroma_unit) * 0.22
+        bass_bonus = np.where(_ROOTS == bass_pc, 0.12, 0.0) if bass_pc >= 0 else 0.0
+        scores = np.clip(dots - out_penalties + bass_bonus + _BIASES, 0.0, 1.0)
+
         best_idx = int(np.argmax(scores))
         confidence = float(scores[best_idx])
-        best_label, best_root, best_quality = _LABELS[best_idx]
+        best_label, best_root, best_quality, _ = _LABELS[best_idx]
 
         if confidence < self.min_confidence:
             return ChordDetection(
@@ -207,7 +247,9 @@ class AudioAnalyzer:
         if strum_detected or self._candidate_count >= self.stability_frames:
             self._stable_chord = (best_label, best_root, best_quality)
 
-        chord_name, root, quality = self._stable_chord if self._stable_chord else (best_label, best_root, best_quality)
+        chord_name, root, quality = (
+            self._stable_chord if self._stable_chord else (best_label, best_root, best_quality)
+        )
         return ChordDetection(
             chord_name=chord_name,
             root=root,
