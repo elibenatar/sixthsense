@@ -8,6 +8,7 @@ const styleSelect = document.getElementById("styleSelect");
 const voiceSelect = document.getElementById("voiceSelect");
 const gateSlider = document.getElementById("gateSlider");
 const gateVal = document.getElementById("gateVal");
+const trackingModeSelect = document.getElementById("trackingModeSelect");
 const chordSetSelect = document.getElementById("chordSetSelect");
 const feedbackGuardToggle = document.getElementById("feedbackGuardToggle");
 const feedbackGuardLabel = document.getElementById("feedbackGuardLabel");
@@ -172,6 +173,7 @@ async function start() {
   analyzer.noiseFloor = Number(gateSlider.value);
   analyzer.feedbackGuard = feedbackGuardToggle.checked;
   analyzer.includeSevenths = chordSetSelect.value === "extended";
+  analyzer.trackingMode = trackingModeSelect.value;
   accompanist = new WebAccompanist(styleSelect.value);
   accompanist.feedbackGuard = feedbackGuardToggle.checked;
 
@@ -266,6 +268,9 @@ gateSlider.addEventListener("input", () => {
 });
 chordSetSelect.addEventListener("change", () => {
   if (analyzer) analyzer.includeSevenths = chordSetSelect.value === "extended";
+});
+trackingModeSelect.addEventListener("change", () => {
+  if (analyzer) analyzer.trackingMode = trackingModeSelect.value;
 });
 feedbackGuardToggle.addEventListener("change", () => {
   const on = feedbackGuardToggle.checked;

@@ -63,6 +63,7 @@ export class WebAudioAnalyzer {
     this.hysteresis = 0.08;
     this.feedbackGuard = true;
     this.includeSevenths = false;
+    this.trackingMode = "strum_lock";
 
     this.chromaSmooth = new Float32Array(12);
     this.prevRms = 0;
@@ -72,6 +73,7 @@ export class WebAudioAnalyzer {
     this.candidateLabel = null;
     this.candidateSince = 0;
     this.stableChord = null;
+    this.strumWindowOpen = false;
 
     this.freqStep = sampleRate / fftSize;
     this.minBin = Math.max(2, Math.floor(75 / this.freqStep));
@@ -111,6 +113,7 @@ export class WebAudioAnalyzer {
     const inBlanking = this.feedbackGuard && nowSec - lastPianoTriggerTime < 0.16;
     let strumDetected = false;
     if (
+      this.trackingMode !== "individual" &&
       !inBlanking &&
       rms > this.noiseFloor * 1.8 &&
       rms > this.prevRms * 1.45 &&
@@ -120,6 +123,7 @@ export class WebAudioAnalyzer {
       this.lastStrumTime = nowSec;
       this.strumTimes.push(nowSec);
       if (this.strumTimes.length > 12) this.strumTimes.shift();
+      this.strumWindowOpen = true;
       // Clear stale chroma on new strum so clean string pitch settles quickly.
       for (let i = 0; i < 12; i++) this.chromaSmooth[i] *= 0.25;
     }
@@ -192,7 +196,8 @@ export class WebAudioAnalyzer {
     }
 
     // Time-normalized smoothing so 120Hz phones and 60Hz laptops behave identically.
-    const tau = 0.065;
+    // Individual-note mode uses a longer tau to accumulate picked notes smoothly.
+    const tau = this.trackingMode === "individual" ? 0.16 : 0.065;
     const alpha = 1 - Math.exp(-dt / tau);
     for (let i = 0; i < 12; i++) {
       this.chromaSmooth[i] = (1 - alpha) * this.chromaSmooth[i] + alpha * chroma[i];
@@ -252,7 +257,7 @@ export class WebAudioAnalyzer {
     }
 
     // Wait briefly after a strum for pick-click noise to settle before switching chords.
-    if (sinceStrum < this.strumSettleSec || bestScore < this.minConfidence) {
+    if ((this.trackingMode !== "individual" && sinceStrum < this.strumSettleSec) || bestScore < this.minConfidence) {
       return {
         chordName: this.stableChord ? this.stableChord.label : null,
         root: this.stableChord ? this.stableChord.root : null,
@@ -265,14 +270,42 @@ export class WebAudioAnalyzer {
       };
     }
 
+    // In strum_lock mode, keep the locked chord until the next strum opens the window.
+    if (this.trackingMode === "strum_lock" && this.stableChord) {
+      if (!this.strumWindowOpen || sinceStrum > 0.26) {
+        this.strumWindowOpen = false;
+        return {
+          chordName: this.stableChord.label,
+          root: this.stableChord.root,
+          quality: this.stableChord.quality,
+          confidence: bestScore,
+          rms,
+          strumDetected,
+          bpm: this.estimateBpm(),
+          chroma: displayChroma,
+        };
+      }
+    }
+
     if (best.label !== this.candidateLabel) {
       this.candidateLabel = best.label;
       this.candidateSince = nowSec;
     }
 
-    const requiredHold = sinceStrum < 0.30 ? 0.065 : this.holdSec;
+    let requiredHold;
+    if (this.trackingMode === "individual") {
+      requiredHold = Math.max(this.holdSec, 0.20);
+    } else if (this.trackingMode === "strum_lock") {
+      requiredHold = 0.055;
+    } else {
+      requiredHold = sinceStrum < 0.30 ? 0.065 : this.holdSec;
+    }
+
     if (nowSec - this.candidateSince >= requiredHold || !this.stableChord) {
       this.stableChord = best;
+      if (this.trackingMode === "strum_lock" && sinceStrum >= this.strumSettleSec) {
+        this.strumWindowOpen = false;
+      }
     }
 
     const chosen = this.stableChord;
