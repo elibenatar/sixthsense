@@ -45,6 +45,8 @@ def render_dashboard(
     feedback_guard: bool = False,
     voice_leading: bool = True,
     include_sevenths: bool = False,
+    humanize: bool = True,
+    sustain_pedal: bool = True,
 ) -> Panel:
     """Build the Rich Panel representing the current SixthSense studio state."""
     grid = Table.grid(expand=True, padding=(0, 1))
@@ -90,7 +92,7 @@ def render_dashboard(
     meta.add_row(Text(""))
     meta.add_row(Text("Controls (press key to toggle / cycle)", style="bold white"))
 
-    short_midi = midi_name if len(midi_name) <= 24 else midi_name[:23] + "…"
+    short_midi = midi_name if len(midi_name) <= 18 else midi_name[:17] + "…"
     controls = Table.grid(expand=True, padding=(0, 2))
     controls.add_column(ratio=1)
     controls.add_column(ratio=1)
@@ -109,6 +111,10 @@ def render_dashboard(
     controls.add_row(
         _control_cell("7", "Chord Set", "+7ths" if include_sevenths else "Basic", "white"),
         _control_cell("L", "Voice Lead", "ON" if voice_leading else "OFF", "green" if voice_leading else "dim"),
+    )
+    controls.add_row(
+        _control_cell("H", "Humanize", "ON" if humanize else "OFF", "green" if humanize else "dim"),
+        _control_cell("U", "Sustain CC64", "ON" if sustain_pedal else "OFF", "green" if sustain_pedal else "dim"),
     )
     controls.add_row(
         _control_cell("F", "Feedback", "ON" if feedback_guard else "OFF", "yellow" if feedback_guard else "dim"),

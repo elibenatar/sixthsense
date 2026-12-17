@@ -1,7 +1,8 @@
-"""Musical accompaniment engine with voice leading and 8 styles for SixthSense."""
+"""Musical accompaniment engine with voice leading, humanization, sustain pedal, and 8 styles."""
 
 from __future__ import annotations
 
+import random
 import time
 
 from src.analyzer import ChordDetection
@@ -17,6 +18,9 @@ STYLES = (
     "alberti",
     "coldplay_pulse",
 )
+
+# Styles that sound lush with sustain pedal (CC 64); crisp styles keep pedal up.
+_SUSTAIN_STYLES = {"sustained", "ballad", "arpeggio", "alberti", "coldplay_pulse"}
 
 
 def _chord_intervals(quality: str) -> tuple[int, ...]:
@@ -68,7 +72,6 @@ def build_voicing(
     prev_sorted = sorted(prev_chord)
 
     def cost(voicing: list[int]) -> float:
-        # Total voice movement distance + gentle center-of-gravity pull near MIDI 65 (F4).
         move = 0.0
         for note in voicing:
             move += min(abs(note - p) for p in prev_sorted)
@@ -82,7 +85,7 @@ def build_voicing(
 
 
 class Accompanist:
-    """Translates detected chords and strums into real-time piano MIDI patterns."""
+    """Translates detected chords and strums into real-time humanized piano MIDI patterns."""
 
     def __init__(
         self,
@@ -90,6 +93,8 @@ class Accompanist:
         default_bpm: float = 90.0,
         silence_timeout: float = 1.4,
         voice_leading: bool = True,
+        humanize: bool = True,
+        sustain_pedal: bool = True,
     ) -> None:
         if style not in STYLES:
             raise ValueError(f"Unknown style '{style}'. Choose from: {', '.join(STYLES)}")
@@ -97,6 +102,8 @@ class Accompanist:
         self.default_bpm = default_bpm
         self.silence_timeout = silence_timeout
         self.voice_leading = voice_leading
+        self.humanize = humanize
+        self.sustain_pedal = sustain_pedal
 
         self._current_chord: str | None = None
         self._current_root: int | None = None
@@ -108,9 +115,31 @@ class Accompanist:
         self.last_trigger_time: float = -10.0
         self._staccato_off_time: float | None = None
         self._step_index: int = 0
+        self._rng = random.Random()
+
+    def _human_vel(self, base: int, spread: int = 5) -> int:
+        if not self.humanize:
+            return max(1, min(127, base))
+        return max(20, min(120, base + self._rng.randint(-spread, spread)))
+
+    def _chord_velocities(self, notes: list[int], base: int) -> list[int]:
+        """Bring out the top note of a chord slightly and add gentle human velocity variation."""
+        if not self.humanize or not notes:
+            return [max(1, min(127, base))] * len(notes)
+        vels: list[int] = []
+        last_idx = len(notes) - 1
+        for i in range(len(notes)):
+            voice_bias = 5 if i == last_idx else (-2 if i > 0 else 0)
+            vels.append(self._human_vel(base + voice_bias, spread=5))
+        return vels
+
+    def _chord_roll_sec(self, tight: bool = False) -> float:
+        if not self.humanize:
+            return 0.0
+        return self._rng.uniform(0.002, 0.005) if tight else self._rng.uniform(0.007, 0.013)
 
     def reset(self, midi: MidiOutput | None = None) -> None:
-        """Reset chord state and silence notes."""
+        """Reset chord state, lift sustain pedal, and silence notes."""
         if midi is not None:
             midi.all_notes_off()
         self._current_chord = None
@@ -125,7 +154,6 @@ class Accompanist:
         if self.style in ("arpeggio", "reggae_skank", "alberti", "coldplay_pulse"):
             return beat_sec / 2.0
         if self.style == "blues_shuffle":
-            # Subtle 60/40 swing on eighth notes.
             return beat_sec * (0.60 if self._step_index % 2 == 0 else 0.40)
         return beat_sec
 
@@ -138,7 +166,6 @@ class Accompanist:
         """Update MIDI accompaniment based on the latest audio analysis."""
         now = time.monotonic() if now is None else now
 
-        # Handle scheduled staccato releases (for reggae_skank, etc.).
         if self._staccato_off_time is not None and now >= self._staccato_off_time:
             midi.release_active_notes()
             self._staccato_off_time = None
@@ -189,7 +216,7 @@ class Accompanist:
         now: float,
         beat_sec: float,
     ) -> None:
-        """Play the next pattern step for the active chord and style."""
+        """Play the next pattern step with smooth sustain pedaling and humanization."""
         if self._current_root is None or self._current_quality is None:
             return
 
@@ -204,76 +231,100 @@ class Accompanist:
         chord_notes = self._current_voicing
         self._staccato_off_time = None
 
+        use_sustain = self.sustain_pedal and self.style in _SUSTAIN_STYLES
+        if not use_sustain:
+            midi.set_sustain(False)
+        elif is_new_chord:
+            # Lift sustain pedal cleanly on chord changes so previous harmony never bleeds into the new chord.
+            midi.set_sustain(False)
+
         if self.style == "sustained":
             if is_new_chord:
                 midi.release_active_notes()
-                midi.note_on(bass_note, velocity=75)
-                midi.play_notes(chord_notes, velocity=70)
+                all_notes = [bass_note] + chord_notes
+                vels = [self._human_vel(75)] + self._chord_velocities(chord_notes, 70)
+                midi.play_notes(all_notes, velocities=vels, roll_sec=self._chord_roll_sec())
+                if use_sustain:
+                    midi.set_sustain(True)
             return
 
         if self.style == "ballad":
             midi.release_active_notes()
             if self._step_index % 4 == 0:
-                midi.note_on(bass_note, velocity=82)
-                midi.play_notes(chord_notes, velocity=72)
+                all_notes = [bass_note] + chord_notes
+                vels = [self._human_vel(82)] + self._chord_velocities(chord_notes, 72)
+                midi.play_notes(all_notes, velocities=vels, roll_sec=self._chord_roll_sec())
             else:
-                midi.play_notes(chord_notes, velocity=58)
+                vels = self._chord_velocities(chord_notes, 58)
+                midi.play_notes(chord_notes, velocities=vels, roll_sec=self._chord_roll_sec())
+            if use_sustain:
+                midi.set_sustain(True)
             return
 
         if self.style == "arpeggio":
             pattern = [bass_note] + chord_notes + [chord_notes[0] + 12]
             note = pattern[self._step_index % len(pattern)]
             midi.release_active_notes()
-            midi.note_on(note, velocity=76)
+            vel = self._human_vel(80 if self._step_index % len(pattern) == 0 else 72)
+            midi.note_on(note, velocity=vel)
+            if use_sustain:
+                midi.set_sustain(True)
             return
 
         if self.style == "bass":
             fifth = bass_note + 7
             note = bass_note if self._step_index % 2 == 0 else fifth
             midi.release_active_notes()
-            midi.note_on(note, velocity=85)
+            midi.note_on(note, velocity=self._human_vel(85 if self._step_index % 2 == 0 else 77))
             return
 
         if self.style == "reggae_skank":
-            # Off-beat crisp chord chop on odd eighth-notes, deep bass root on beat 1.
             midi.release_active_notes()
             if self._step_index % 2 == 1:
-                midi.play_notes(chord_notes, velocity=82)
+                vels = self._chord_velocities(chord_notes, 82)
+                midi.play_notes(chord_notes, velocities=vels, roll_sec=self._chord_roll_sec(tight=True))
                 self._staccato_off_time = now + min(0.14, beat_sec * 0.22)
             elif self._step_index % 4 == 0:
-                midi.note_on(bass_note, velocity=78)
+                midi.note_on(bass_note, velocity=self._human_vel(78))
                 self._staccato_off_time = now + min(0.20, beat_sec * 0.35)
             return
 
         if self.style == "blues_shuffle":
-            # Classic swung boogie: Root+5th -> Root+6th in left hand + occasional right-hand stab.
             midi.release_active_notes()
             step = self._step_index % 4
             if step in (0, 1):
-                midi.play_notes([bass_note, bass_note + 7], velocity=82 if step == 0 else 68)
+                midi.play_notes([bass_note, bass_note + 7], velocity=self._human_vel(82 if step == 0 else 68))
             else:
-                midi.play_notes([bass_note, bass_note + 9], velocity=80 if step == 2 else 68)
+                midi.play_notes([bass_note, bass_note + 9], velocity=self._human_vel(80 if step == 2 else 68))
             if step in (0, 3):
-                midi.play_notes(chord_notes[:3], velocity=66 if step == 0 else 58)
+                rh = chord_notes[:3]
+                vels = self._chord_velocities(rh, 66 if step == 0 else 58)
+                midi.play_notes(rh, velocities=vels, roll_sec=self._chord_roll_sec(tight=True))
             return
 
         if self.style == "alberti":
-            # Rolling Root -> 5th -> 3rd -> 5th pop/classical pattern.
             c0 = chord_notes[0]
             c1 = chord_notes[1] if len(chord_notes) > 1 else c0 + 4
             c2 = chord_notes[2] if len(chord_notes) > 2 else c0 + 7
             pattern = (c0, c2, c1, c2)
             midi.release_active_notes()
             if self._step_index % 4 == 0:
-                midi.note_on(bass_note, velocity=76)
-            midi.note_on(pattern[self._step_index % 4], velocity=72)
+                midi.note_on(bass_note, velocity=self._human_vel(76))
+            midi.note_on(pattern[self._step_index % 4], velocity=self._human_vel(70))
+            if use_sustain:
+                midi.set_sustain(True)
             return
 
         if self.style == "coldplay_pulse":
-            # Driving steady eighth-note chord pulses with dynamic accents on 1 and 5.
             midi.release_active_notes()
             step = self._step_index % 8
-            vel = 84 if step in (0, 4) else (68 if step % 2 == 0 else 60)
+            base_vel = 84 if step in (0, 4) else (68 if step % 2 == 0 else 60)
             if step in (0, 4):
-                midi.note_on(bass_note, velocity=82)
-            midi.play_notes(chord_notes, velocity=vel)
+                all_notes = [bass_note] + chord_notes
+                vels = [self._human_vel(82)] + self._chord_velocities(chord_notes, base_vel)
+                midi.play_notes(all_notes, velocities=vels, roll_sec=self._chord_roll_sec(tight=True))
+            else:
+                vels = self._chord_velocities(chord_notes, base_vel)
+                midi.play_notes(chord_notes, velocities=vels, roll_sec=self._chord_roll_sec(tight=True))
+            if use_sustain:
+                midi.set_sustain(True)

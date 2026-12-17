@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from typing import Iterable
+import time
 import mido
 
 NOTE_NAMES = ("C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B")
@@ -52,6 +53,7 @@ class MidiOutput:
         self.channel = max(0, min(15, int(channel)))
         self.dry_run = dry_run
         self._active_notes: set[int] = set()
+        self.sustain_down: bool = False
         self._port: mido.ports.BaseOutput | None = None
         self.port_name: str = "Dry Run (No MIDI)"
 
@@ -146,10 +148,31 @@ class MidiOutput:
                 mido.Message("note_off", channel=self.channel, note=note, velocity=0)
             )
 
-    def play_notes(self, notes: Iterable[int], velocity: int = 80) -> None:
-        """Trigger multiple notes simultaneously."""
-        for note in notes:
-            self.note_on(note, velocity=velocity)
+    def set_sustain(self, down: bool) -> None:
+        """Send MIDI Sustain Pedal (CC 64): 127 = down, 0 = up."""
+        down = bool(down)
+        if down == self.sustain_down and self._port is not None:
+            return
+        self.sustain_down = down
+        if self._port is not None:
+            self._port.send(
+                mido.Message("control_change", channel=self.channel, control=64, value=127 if down else 0)
+            )
+
+    def play_notes(
+        self,
+        notes: Iterable[int],
+        velocity: int = 80,
+        velocities: Iterable[int] | None = None,
+        roll_sec: float = 0.0,
+    ) -> None:
+        """Trigger multiple notes simultaneously or with a gentle humanized micro-roll."""
+        note_list = list(notes)
+        vel_list = list(velocities) if velocities is not None else [velocity] * len(note_list)
+        for idx, (note, vel) in enumerate(zip(note_list, vel_list)):
+            if idx > 0 and roll_sec > 0.0 and not self.dry_run:
+                time.sleep(roll_sec)
+            self.note_on(note, velocity=vel)
 
     def stop_notes(self, notes: Iterable[int]) -> None:
         """Stop multiple notes simultaneously."""
@@ -162,7 +185,8 @@ class MidiOutput:
             self.note_off(note)
 
     def all_notes_off(self) -> None:
-        """Panic/reset: silence all currently active notes and send MIDI All Notes Off (CC 123)."""
+        """Panic/reset: lift sustain pedal, silence active notes, and send MIDI All Notes Off (CC 123)."""
+        self.set_sustain(False)
         self.release_active_notes()
         if self._port is not None:
             self._port.send(

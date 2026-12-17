@@ -44,6 +44,8 @@ class LiveControlState:
         accompanist: Accompanist,
         trader: RiffTrader,
         looper: ChordLooper,
+        humanize: bool = True,
+        sustain_pedal: bool = True,
     ) -> None:
         self.mode_idx = ALL_MODES.index(mode) if mode in ALL_MODES else 0
         self.style_idx = STYLES.index(style) if style in STYLES else 1
@@ -53,6 +55,8 @@ class LiveControlState:
         self.feedback_guard = feedback_guard
         self.voice_leading = voice_leading
         self.include_sevenths = include_sevenths
+        self.humanize = humanize
+        self.sustain_pedal = sustain_pedal
 
         self.midi = midi
         self.analyzer = analyzer
@@ -138,6 +142,16 @@ class LiveControlState:
             self.voice_leading = not self.voice_leading
             self.accompanist.voice_leading = self.voice_leading
             self.notice = f"Voice Leading -> {'ON' if self.voice_leading else 'OFF'}"
+        elif k == "h":
+            self.humanize = not self.humanize
+            self.accompanist.humanize = self.humanize
+            self.notice = f"Humanize -> {'ON' if self.humanize else 'OFF'}"
+        elif k == "u":
+            self.sustain_pedal = not self.sustain_pedal
+            self.accompanist.sustain_pedal = self.sustain_pedal
+            if not self.sustain_pedal:
+                self.midi.set_sustain(False)
+            self.notice = f"Sustain Pedal (CC 64) -> {'ON' if self.sustain_pedal else 'OFF'}"
         elif k == "7":
             self.include_sevenths = not self.include_sevenths
             self.analyzer.include_sevenths = self.include_sevenths
@@ -204,6 +218,16 @@ def _parse_args() -> argparse.Namespace:
         action="store_true",
         help="Disable smooth chord inversion voice leading.",
     )
+    parser.add_argument(
+        "--no-humanize",
+        action="store_true",
+        help="Disable chord micro-roll and velocity humanization.",
+    )
+    parser.add_argument(
+        "--no-sustain",
+        action="store_true",
+        help="Disable automatic MIDI Sustain Pedal (CC 64).",
+    )
     parser.add_argument("--no-ui", action="store_true", help="Disable the Rich live dashboard and print plain logs.")
     return parser.parse_args()
 
@@ -264,7 +288,12 @@ def main() -> None:
         audio_device = int(audio_device)
 
     analyzer_mode = args.mode if args.mode in TRACKING_MODES else "strum_lock"
-    accompanist = Accompanist(style=args.style, voice_leading=not args.no_voice_leading)
+    accompanist = Accompanist(
+        style=args.style,
+        voice_leading=not args.no_voice_leading,
+        humanize=not args.no_humanize,
+        sustain_pedal=not args.no_sustain,
+    )
     trader = RiffTrader(mode=args.mode if args.mode in TRADE_MODES else "trade_mirror")
     looper = ChordLooper()
 
@@ -298,6 +327,8 @@ def main() -> None:
                 accompanist=accompanist,
                 trader=trader,
                 looper=looper,
+                humanize=not args.no_humanize,
+                sustain_pedal=not args.no_sustain,
             )
             initial = ChordDetection(None, None, None, 0.0, 0.0, False, None)
 
@@ -382,6 +413,8 @@ def main() -> None:
                             feedback_guard=ctrl.feedback_guard,
                             voice_leading=ctrl.voice_leading,
                             include_sevenths=ctrl.include_sevenths,
+                            humanize=ctrl.humanize,
+                            sustain_pedal=ctrl.sustain_pedal,
                         )
 
                     with Live(render(initial, f"Mode: {ctrl.mode}"), console=console, refresh_per_second=12) as live:

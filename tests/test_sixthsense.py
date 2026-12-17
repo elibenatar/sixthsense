@@ -318,8 +318,36 @@ class TestSixthSense(unittest.TestCase):
             self.assertFalse(accompanist.voice_leading)
             ctrl.handle_key("7")
             self.assertTrue(analyzer.include_sevenths)
+            ctrl.handle_key("h")
+            self.assertFalse(accompanist.humanize)
+            ctrl.handle_key("u")
+            self.assertFalse(accompanist.sustain_pedal)
             ctrl.handle_key("q")
             self.assertTrue(ctrl.should_quit)
+
+    def test_sustain_pedal_and_humanization(self) -> None:
+        with MidiOutput(dry_run=True) as midi:
+            acc = Accompanist(style="ballad", humanize=True, sustain_pedal=True)
+            det_c = ChordDetection("C", 0, "maj", 0.9, 0.1, True, 90.0)
+            acc.update(det_c, midi, now=1.0)
+            self.assertTrue(midi.sustain_down)
+
+            # Switching to crisp reggae_skank lifts sustain pedal automatically.
+            acc.style = "reggae_skank"
+            acc.update(ChordDetection("G", 7, "maj", 0.9, 0.1, True, 90.0), midi, now=2.0)
+            self.assertFalse(midi.sustain_down)
+
+            # all_notes_off always clears sustain pedal.
+            acc.style = "arpeggio"
+            acc.update(det_c, midi, now=3.0)
+            self.assertTrue(midi.sustain_down)
+            midi.all_notes_off()
+            self.assertFalse(midi.sustain_down)
+
+            # Humanized chord velocities stay within safe musical bounds.
+            vels = acc._chord_velocities([60, 64, 67], 72)
+            self.assertEqual(len(vels), 3)
+            self.assertTrue(all(20 <= v <= 120 for v in vels))
 
 
 if __name__ == "__main__":
