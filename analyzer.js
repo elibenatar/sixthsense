@@ -57,16 +57,20 @@ export class WebAudioAnalyzer {
     this.sampleRate = sampleRate;
     this.fftSize = fftSize;
     this.noiseFloor = 0.004;
-    this.minConfidence = 0.52;
-    this.stabilityFrames = 2;
+    this.minConfidence = 0.55;
+    this.holdSec = 0.13;
+    this.strumSettleSec = 0.045;
+    this.hysteresis = 0.08;
     this.feedbackGuard = true;
+    this.includeSevenths = false;
 
     this.chromaSmooth = new Float32Array(12);
     this.prevRms = 0;
+    this.lastTimeSec = null;
     this.lastStrumTime = -10;
     this.strumTimes = [];
     this.candidateLabel = null;
-    this.candidateCount = 0;
+    this.candidateSince = 0;
     this.stableChord = null;
 
     this.freqStep = sampleRate / fftSize;
@@ -92,6 +96,9 @@ export class WebAudioAnalyzer {
   }
 
   processFrame(timeDomain, freqDb, nowSec, activeMidiNotes = null, lastPianoTriggerTime = -10) {
+    const dt = this.lastTimeSec === null ? 0.033 : Math.max(0.005, Math.min(0.12, nowSec - this.lastTimeSec));
+    this.lastTimeSec = nowSec;
+
     // Compute RMS over the most recent 1024 samples (~21ms) for fast onset response.
     const recentLen = Math.min(1024, timeDomain.length);
     const startIdx = timeDomain.length - recentLen;
@@ -107,19 +114,21 @@ export class WebAudioAnalyzer {
       !inBlanking &&
       rms > this.noiseFloor * 1.8 &&
       rms > this.prevRms * 1.45 &&
-      nowSec - this.lastStrumTime > 0.12
+      nowSec - this.lastStrumTime > 0.14
     ) {
       strumDetected = true;
       this.lastStrumTime = nowSec;
       this.strumTimes.push(nowSec);
       if (this.strumTimes.length > 12) this.strumTimes.shift();
+      // Clear stale chroma on new strum so clean string pitch settles quickly.
+      for (let i = 0; i < 12; i++) this.chromaSmooth[i] *= 0.25;
     }
     this.prevRms = 0.65 * this.prevRms + 0.35 * rms;
 
     if (rms < this.noiseFloor) {
-      for (let i = 0; i < 12; i++) this.chromaSmooth[i] *= 0.6;
+      const decay = Math.exp(-dt / 0.08);
+      for (let i = 0; i < 12; i++) this.chromaSmooth[i] *= decay;
       this.candidateLabel = null;
-      this.candidateCount = 0;
       return {
         chordName: null,
         root: null,
@@ -132,7 +141,7 @@ export class WebAudioAnalyzer {
       };
     }
 
-    // Estimate spectral noise baseline (median dB in guitar band) to reject room hum.
+    // Estimate spectral noise baseline (mean dB in guitar band) to reject room hum.
     let dbSum = 0;
     let dbCount = 0;
     let maxDb = -120;
@@ -159,13 +168,12 @@ export class WebAudioAnalyzer {
       const right = freqDb[i + 1];
       if (v >= left && v >= right) {
         const denom = left - 2 * v + right;
-        const delta = Math.abs(denom) > 1e-6 ? 0.5 * (left - right) / denom : 0;
+        const delta = Math.abs(denom) > 1e-6 ? (0.5 * (left - right)) / denom : 0;
         const clampedDelta = Math.max(-0.5, Math.min(0.5, delta));
         const freq = (i + clampedDelta) * this.freqStep;
         const midi = Math.round(69 + 12 * Math.log2(freq / 440));
         const pc = ((midi % 12) + 12) % 12;
 
-        // Convert dB above threshold to linear amplitude weight.
         const weight = Math.pow(10, (v - peakThresholdDb) / 20);
         chroma[pc] += weight;
 
@@ -183,8 +191,9 @@ export class WebAudioAnalyzer {
       for (const pc of soundingPcs) chroma[pc] *= 0.55;
     }
 
-    // Fast snap on strum, responsive smoothing while sustaining.
-    const alpha = strumDetected ? 0.88 : 0.45;
+    // Time-normalized smoothing so 120Hz phones and 60Hz laptops behave identically.
+    const tau = 0.065;
+    const alpha = 1 - Math.exp(-dt / tau);
     for (let i = 0; i < 12; i++) {
       this.chromaSmooth[i] = (1 - alpha) * this.chromaSmooth[i] + alpha * chroma[i];
     }
@@ -204,9 +213,9 @@ export class WebAudioAnalyzer {
 
     if (norm <= 1e-6) {
       return {
-        chordName: null,
-        root: null,
-        quality: null,
+        chordName: this.stableChord ? this.stableChord.label : null,
+        root: this.stableChord ? this.stableChord.root : null,
+        quality: this.stableChord ? this.stableChord.quality : null,
         confidence: 0,
         rms,
         strumDetected,
@@ -215,9 +224,14 @@ export class WebAudioAnalyzer {
       };
     }
 
+    const sinceStrum = nowSec - this.lastStrumTime;
+    const stickyMargin = sinceStrum < 0.25 ? 0.03 : this.hysteresis;
+
     let best = TEMPLATES[0];
     let bestScore = -1;
     for (const tpl of TEMPLATES) {
+      if (!this.includeSevenths && tpl.quality === "7") continue;
+
       let dot = 0;
       let outPenalty = 0;
       for (let i = 0; i < 12; i++) {
@@ -229,14 +243,16 @@ export class WebAudioAnalyzer {
         }
       }
       const bassBonus = bassPc === tpl.root ? 0.12 : 0.0;
-      const score = Math.max(0, Math.min(1, dot - outPenalty + bassBonus + tpl.bias));
+      const hysteresisBonus = this.stableChord && tpl.label === this.stableChord.label ? stickyMargin : 0.0;
+      const score = Math.max(0, Math.min(1, dot - outPenalty + bassBonus + tpl.bias + hysteresisBonus));
       if (score > bestScore) {
         bestScore = score;
         best = tpl;
       }
     }
 
-    if (bestScore < this.minConfidence) {
+    // Wait briefly after a strum for pick-click noise to settle before switching chords.
+    if (sinceStrum < this.strumSettleSec || bestScore < this.minConfidence) {
       return {
         chordName: this.stableChord ? this.stableChord.label : null,
         root: this.stableChord ? this.stableChord.root : null,
@@ -249,18 +265,17 @@ export class WebAudioAnalyzer {
       };
     }
 
-    if (best.label === this.candidateLabel) {
-      this.candidateCount += 1;
-    } else {
+    if (best.label !== this.candidateLabel) {
       this.candidateLabel = best.label;
-      this.candidateCount = 1;
+      this.candidateSince = nowSec;
     }
 
-    if (strumDetected || this.candidateCount >= this.stabilityFrames) {
+    const requiredHold = sinceStrum < 0.30 ? 0.065 : this.holdSec;
+    if (nowSec - this.candidateSince >= requiredHold || !this.stableChord) {
       this.stableChord = best;
     }
 
-    const chosen = this.stableChord || best;
+    const chosen = this.stableChord;
     return {
       chordName: chosen.label,
       root: chosen.root,

@@ -8,6 +8,7 @@ const styleSelect = document.getElementById("styleSelect");
 const voiceSelect = document.getElementById("voiceSelect");
 const gateSlider = document.getElementById("gateSlider");
 const gateVal = document.getElementById("gateVal");
+const chordSetSelect = document.getElementById("chordSetSelect");
 const feedbackGuardToggle = document.getElementById("feedbackGuardToggle");
 const feedbackGuardLabel = document.getElementById("feedbackGuardLabel");
 const chordDisplay = document.getElementById("chordDisplay");
@@ -170,6 +171,7 @@ async function start() {
   analyzer = new WebAudioAnalyzer(audioCtx.sampleRate, analyserNode.fftSize);
   analyzer.noiseFloor = Number(gateSlider.value);
   analyzer.feedbackGuard = feedbackGuardToggle.checked;
+  analyzer.includeSevenths = chordSetSelect.value === "extended";
   accompanist = new WebAccompanist(styleSelect.value);
   accompanist.feedbackGuard = feedbackGuardToggle.checked;
 
@@ -261,6 +263,9 @@ voiceSelect.addEventListener("change", () => {
 gateSlider.addEventListener("input", () => {
   gateVal.textContent = Number(gateSlider.value).toFixed(3);
   if (analyzer) analyzer.noiseFloor = Number(gateSlider.value);
+});
+chordSetSelect.addEventListener("change", () => {
+  if (analyzer) analyzer.includeSevenths = chordSetSelect.value === "extended";
 });
 feedbackGuardToggle.addEventListener("change", () => {
   const on = feedbackGuardToggle.checked;
