@@ -140,6 +140,15 @@ h1 {
   background: transparent;
 }
 
+.slider-hints {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 0.72rem;
+  color: var(--muted);
+  margin-top: -2px;
+}
+
 .toggle-row {
   display: flex;
   align-items: center;

@@ -123,8 +123,20 @@
         <div class="group-title">Tracking &amp; Audio Tuning</div>
         <div class="controls-grid">
           <label class="field">
-            <span>Mic Gate / Sensitivity (<span id="gateVal">0.004</span>)</span>
-            <input id="gateSlider" type="range" min="0.001" max="0.025" step="0.001" value="0.004" />
+            <span>Mic Noise Gate (<span id="gateVal">Sensitive · 0.004</span>)</span>
+            <input
+              id="gateSlider"
+              type="range"
+              min="0.001"
+              max="0.025"
+              step="0.001"
+              value="0.004"
+              title="Left picks up quieter strums; right blocks more room noise"
+            />
+            <span class="slider-hints">
+              <span>← More sensitive (quiet guitar)</span>
+              <span>Block noise (loud room) →</span>
+            </span>
           </label>
 
           <label class="field toggle-field">

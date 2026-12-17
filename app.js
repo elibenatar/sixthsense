@@ -422,8 +422,16 @@ styleSelect.addEventListener("change", () => {
 voiceSelect.addEventListener("change", () => {
   output.setVoice(voiceSelect.value);
 });
+function formatGateLabel(val) {
+  const num = Number(val);
+  const tier = num <= 0.006 ? "Sensitive" : num <= 0.014 ? "Balanced" : "Strict";
+  return `${tier} · ${num.toFixed(3)}`;
+}
+
+gateVal.textContent = formatGateLabel(gateSlider.value);
+
 gateSlider.addEventListener("input", () => {
-  gateVal.textContent = Number(gateSlider.value).toFixed(3);
+  gateVal.textContent = formatGateLabel(gateSlider.value);
   if (analyzer) analyzer.noiseFloor = Number(gateSlider.value);
 });
 chordSetSelect.addEventListener("change", () => {
