@@ -28,19 +28,20 @@ flowchart LR
 * Uses an `AudioContext({ latencyHint: "interactive" })` wired to a `4096`-sample `AnalyserNode` (`smoothingTimeConstant = 0`).
 
 ### 2. Real-Time DSP Analysis (`analyzer.js`)
-* **Strum & Tempo Detection:** Computes RMS over the most recent ~21 ms of audio against a time-normalized RMS baseline (`tau = 120 ms`) so strum detection feels identical on 120 Hz phones and 60 Hz laptops. Median inter-strum intervals estimate live BPM (`60–170 BPM`).
-* **Peak-Picked dB Chromagram:** Computes a dynamic spectral noise floor across `75 – 1400 Hz`, finds local spectral peaks with parabolic frequency interpolation, maps peaks into 12 pitch classes (`C`–`B`), and adds a bass-root boost (`75 – 230 Hz`).
-* **Chord Scoring & Stability:** Scores against Major/Minor (and optional Dominant 7th) templates with an out-of-chord penalty, hysteresis stickiness, post-strum settle delay (`45 ms`), and `Strum-Lock` / `Individual` / `Continuous` tracking modes. After `1.2s` of silence, locked state clears automatically.
+* **Strum & Tempo Detection:** Computes RMS over a sample-rate-derived ~22 ms slice (`Math.round(sampleRate * 0.022)`, accurate across 44.1 kHz / 48 kHz / 96 kHz) against a time-normalized RMS baseline (`tau = 120 ms`) so strum detection feels identical on 120 Hz phones and 60 Hz laptops. Median inter-strum intervals estimate live BPM (`60–170 BPM`).
+* **Sanitized Peak-Picked dB Chromagram:** Filters out `-Infinity`/`NaN` bins before estimating the dynamic spectral noise floor (`75 – 1400 Hz`) and clamps neighbor bins during parabolic frequency interpolation, mapping peaks into 12 pitch classes (`C`–`B`) with a bass-root boost (`75 – 230 Hz`).
+* **Chord Scoring, Settle Window & Feedback Guard:** Scores against Major/Minor (and optional Dominant 7th) templates with an out-of-chord penalty, hysteresis stickiness, and a widened `65–115 ms` best-confidence `Strum-Lock` window (so the fresh chord dominates the 4096-sample Blackman FFT). When Feedback Guard is enabled, self-note attenuation softens from `-45%` to `-20%` right after a fresh guitar onset so shared chord tones (`G → Em`, `G → C`) stay clear. After `1.2s` of silence, locked state clears automatically.
 * **Fundamental Pitch Extraction:** Finds the lowest strong spectral peak (`80 – 1100 Hz`) for single-note **Trade Riffs** tracking.
 
-### 3. Accompaniment, Voice Leading & Interactive Modes (`accompanist.js`, `riff_trader.js`)
+### 3. Decoupled Lookahead Scheduler, Voice Leading & Interactive Modes (`accompanist.js`, `riff_trader.js`)
+* **Jitter-Free Note Timing:** Note playback is decoupled from the ~35 Hz analysis/UI loop via an independent `20 ms` lookahead scheduler (`55 ms` lookahead window), scheduling exact timestamps with `audioCtx.currentTime` (Browser Synth) and `MIDIOutput.send(bytes, timestampMs)` (Web MIDI) so grooves like `reggae_skank`, `blues_shuffle`, and `arpeggio` stay rock-steady.
 * **Smooth Voice Leading:** Picks the closest chord inversion around Middle C–E5 with bass wrapped into `G#2–G3`, then schedules rhythmic steps across 8 piano styles (`ballad`, `sustained`, `arpeggio`, `bass`, `reggae_skank`, `blues_shuffle`, `alberti`, `coldplay_pulse`).
-* **Trade Riffs:** Records your monophonic guitar riff until you pause (`~0.45s`), skips FFT analysis while the piano answers back (zero feedback + lower battery use), and hands back to you when finished.
-* **Teach & Solo Looper:** Records 4 chords + BPM while you play, then automatically loops the backing track so you can solo freely.
+* **Trade Riffs:** Records your monophonic guitar riff until you pause (`~0.45s`), skips FFT analysis while the piano answers back on the lookahead clock, and hands back to you when finished.
+* **Teach & Solo Looper:** Records 4 chords + BPM while you play, then automatically loops the backing track on the lookahead clock so you can solo freely.
 
 ### 4. Web MIDI & Browser Synth Output (`accompanist.js`)
-* **Web MIDI (`navigator.requestMIDIAccess()`):** Sends clean `note_on` / `note_off` messages directly to `CASIO USB-MIDI` (preserving natural piano sustain/reverb tails between beats), reserving MIDI **All Notes Off (CC 123)** strictly for Stop/Reset.
-* **Browser Synth:** Routes polyphonic triangle-wave voices through a shared `3200 Hz` low-pass filter and `DynamicsCompressorNode` limiter so chords sound warm and never clip on phone or laptop speakers.
+* **Web MIDI (`navigator.requestMIDIAccess()`):** Sends timestamped `note_on` / `note_off` messages directly to `CASIO USB-MIDI` (preserving natural piano sustain/reverb tails between beats), reserving MIDI **All Notes Off (CC 123)** strictly for Stop/Reset.
+* **Browser Synth:** Schedules polyphonic triangle-wave voices on `audioCtx.currentTime` through a shared `3200 Hz` low-pass filter and `DynamicsCompressorNode` limiter so chords sound warm and never clip on phone or laptop speakers.
 
 ---
 
@@ -58,7 +59,7 @@ flowchart LR
 
 | Category | Mode | Description |
 | :--- | :--- | :--- |
-| **Chord Accompaniment** | `Strum-Lock` *(Default)* | Samples cleanly after each strum (`45 ms` settle), then locks the chord steady until your next strum. |
+| **Chord Accompaniment** | `Strum-Lock` *(Default)* | Samples across `65–115 ms` after each strum (picking the highest-confidence chord), then locks steady until your next strum. |
 | **Chord Accompaniment** | `Individual Notes` | Blocks strum triggers and uses a longer smoothing window for fingerpicking and arpeggios. |
 | **Chord Accompaniment** | `Continuous Chords` | Continuously updates chords with time-based hold and hysteresis. |
 | **Trade Riffs** | `Mirror Echo` | Play a short guitar riff and pause (`~0.45s`)—the piano echoes your exact riff back. |

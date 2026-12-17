@@ -18,6 +18,7 @@ export class WebRiffTrader {
     this.mode = mode;
     this.pauseHandoffSec = 0.45;
     this.minNoteSec = 0.06;
+    this.lookaheadSec = 0.055;
 
     this.phase = "listening";
     this.captured = [];
@@ -88,24 +89,34 @@ export class WebRiffTrader {
     }));
   }
 
+  /**
+   * Decoupled lookahead scheduler tick for tight piano response playback.
+   */
+  scheduleTick(output, nowSec) {
+    if (this.phase !== "responding") return null;
+
+    while (this.nextEventTime <= nowSec + this.lookaheadSec) {
+      const offsetSec = Math.max(0, this.nextEventTime - nowSec);
+      if (this.responseIdx >= this.responseQueue.length) {
+        output.releaseActiveNotes(offsetSec);
+        this.phase = "listening";
+        this.captured = [];
+        this.responseQueue = [];
+        this.responseIdx = 0;
+        return "YOUR TURN — Play a riff, then pause!";
+      }
+      const ev = this.responseQueue[this.responseIdx];
+      output.releaseActiveNotes(offsetSec);
+      output.playNotes(ev.notes, ev.velocity, offsetSec);
+      this.lastTriggerTime = this.nextEventTime;
+      this.nextEventTime += ev.duration;
+      this.responseIdx += 1;
+    }
+    return `PIANO ANSWERING (${this.responseIdx}/${this.responseQueue.length})...`;
+  }
+
   update(detection, output, nowSec) {
     if (this.phase === "responding") {
-      if (nowSec >= this.nextEventTime) {
-        if (this.responseIdx >= this.responseQueue.length) {
-          output.allNotesOff();
-          this.phase = "listening";
-          this.captured = [];
-          this.responseQueue = [];
-          this.responseIdx = 0;
-          return "YOUR TURN — Play a riff, then pause!";
-        }
-        const ev = this.responseQueue[this.responseIdx];
-        output.releaseActiveNotes();
-        output.playNotes(ev.notes, ev.velocity);
-        this.lastTriggerTime = nowSec;
-        this.nextEventTime = nowSec + ev.duration;
-        this.responseIdx += 1;
-      }
       return `PIANO ANSWERING (${this.responseIdx}/${this.responseQueue.length})...`;
     }
 
@@ -126,7 +137,7 @@ export class WebRiffTrader {
         this.phase = "responding";
         this.responseIdx = 0;
         this.nextEventTime = nowSec;
-        return "HANDOFF -> PIANO ANSWERING...";
+        return this.scheduleTick(output, nowSec) || "HANDOFF -> PIANO ANSWERING...";
       }
     }
 
@@ -160,6 +171,44 @@ export class WebChordLooper {
     return true;
   }
 
+  scheduleTick(accompanist, output, nowSec) {
+    if (this.phase !== "looping" || this.progression.length === 0) {
+      accompanist.scheduleTick(output, nowSec);
+      return null;
+    }
+
+    const barSec = (60 / this.loopBpm) * this.beatsPerBar;
+    if (nowSec - this.barStartTime >= barSec) {
+      this.barStartTime += barSec;
+      if (nowSec - this.barStartTime > barSec) this.barStartTime = nowSec;
+      this.loopIndex = (this.loopIndex + 1) % this.progression.length;
+    }
+
+    const current = this.progression[this.loopIndex];
+    const prevGuard = accompanist.feedbackGuard;
+    accompanist.feedbackGuard = false;
+    accompanist.update(
+      {
+        chordName: current.chordName,
+        root: current.root,
+        quality: current.quality,
+        confidence: 1.0,
+        rms: 0.1,
+        strumDetected: false,
+        bpm: this.loopBpm,
+      },
+      output,
+      nowSec
+    );
+    accompanist.scheduleTick(output, nowSec);
+    accompanist.feedbackGuard = prevGuard;
+
+    const names = this.progression
+      .map((c, idx) => (idx === this.loopIndex ? `[${c.chordName}]` : c.chordName))
+      .join(" -> ");
+    return `LOOPING (${Math.round(this.loopBpm)} BPM) — Solo freely!  ${names}`;
+  }
+
   update(detection, accompanist, output, nowSec) {
     if (this.phase === "teaching") {
       if (detection.bpm) this.loopBpm = detection.bpm;
@@ -184,30 +233,6 @@ export class WebChordLooper {
       const names = this.progression.map((c) => c.chordName).join(" -> ") || "play 4 chords";
       return `TEACHING (${this.progression.length}/${this.loopBars}): ${names}`;
     }
-
-    const barSec = (60 / this.loopBpm) * this.beatsPerBar;
-    if (nowSec - this.barStartTime >= barSec) {
-      this.barStartTime = nowSec;
-      this.loopIndex = (this.loopIndex + 1) % this.progression.length;
-    }
-
-    const current = this.progression[this.loopIndex];
-    const prevGuard = accompanist.feedbackGuard;
-    accompanist.feedbackGuard = false;
-    accompanist.update(
-      {
-        chordName: current.chordName,
-        root: current.root,
-        quality: current.quality,
-        confidence: 1.0,
-        rms: 0.1,
-        strumDetected: false,
-        bpm: this.loopBpm,
-      },
-      output,
-      nowSec
-    );
-    accompanist.feedbackGuard = prevGuard;
 
     const names = this.progression
       .map((c, idx) => (idx === this.loopIndex ? `[${c.chordName}]` : c.chordName))

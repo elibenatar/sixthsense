@@ -4,7 +4,8 @@ import { WebChordLooper, WebRiffTrader } from "./riff_trader.js";
 
 const TRADE_MODES = new Set(["trade_mirror", "trade_harmony", "trade_answer"]);
 const CHORD_MODES = new Set(["strum_lock", "individual", "continuous"]);
-const TICK_INTERVAL_MS = 28; // ~35 Hz DSP & UI cadence (saves 3-4x CPU/battery on 120Hz phones)
+const ANALYSIS_INTERVAL_MS = 28; // ~35 Hz DSP & UI cadence
+const SCHEDULER_INTERVAL_MS = 20; // Decoupled 50 Hz lookahead clock for jitter-free note timing
 
 const toggleBtn = document.getElementById("toggleBtn");
 const audioSelect = document.getElementById("audioSelect");
@@ -84,6 +85,7 @@ let trader = new WebRiffTrader("trade_mirror");
 let looper = new WebChordLooper(4, 4);
 let output = new WebOutput(null);
 let rafId = null;
+let schedulerId = null;
 let running = false;
 
 // UI diff cache to avoid redundant DOM writes.
@@ -238,7 +240,31 @@ async function start() {
   running = true;
   toggleBtn.textContent = "Stop Listening";
   toggleBtn.classList.add("active");
-  statusText.textContent = `Listening (${audioCtx.sampleRate} Hz, raw mic)...`;
+  statusText.textContent = `Listening (${audioCtx.sampleRate} Hz, raw mic + lookahead clock)...`;
+
+  // Decoupled lookahead scheduler: drives rhythmic hits with hardware-accurate timestamps
+  // independent of the ~35 Hz analysis/UI frame loop.
+  schedulerId = setInterval(() => {
+    if (!running) return;
+    const nowSec = performance.now() / 1000;
+    const mode = trackingModeSelect.value;
+
+    if (TRADE_MODES.has(mode)) {
+      const s = trader.scheduleTick(output, nowSec);
+      if (s && s !== prevSessionStr) {
+        sessionText.textContent = s;
+        prevSessionStr = s;
+      }
+    } else if (mode === "teach_loop") {
+      const s = looper.scheduleTick(accompanist, output, nowSec);
+      if (s && s !== prevSessionStr) {
+        sessionText.textContent = s;
+        prevSessionStr = s;
+      }
+    } else {
+      accompanist.scheduleTick(output, nowSec);
+    }
+  }, SCHEDULER_INTERVAL_MS);
 
   let lastTickMs = 0;
 
@@ -246,7 +272,7 @@ async function start() {
     if (!running) return;
     rafId = requestAnimationFrame(tick);
 
-    if (nowMs - lastTickMs < TICK_INTERVAL_MS) return;
+    if (nowMs - lastTickMs < ANALYSIS_INTERVAL_MS) return;
     lastTickMs = nowMs;
 
     const nowSec = nowMs / 1000;
@@ -254,7 +280,6 @@ async function start() {
 
     let det;
     if (TRADE_MODES.has(mode) && trader.phase === "responding") {
-      // Skip FFT while piano is answering to save mobile CPU/battery and prevent bleed.
       det = {
         chordName: null,
         root: null,
@@ -266,11 +291,6 @@ async function start() {
         chroma: zeroChroma,
         detectedMidi: null,
       };
-      const s = trader.update(det, output, nowSec);
-      if (s !== prevSessionStr) {
-        sessionText.textContent = s;
-        prevSessionStr = s;
-      }
     } else {
       analyserNode.getFloatTimeDomainData(timeBuf);
       analyserNode.getFloatFrequencyData(freqDbBuf);
@@ -349,6 +369,10 @@ async function start() {
 function stop() {
   running = false;
   if (rafId) cancelAnimationFrame(rafId);
+  if (schedulerId) {
+    clearInterval(schedulerId);
+    schedulerId = null;
+  }
   output.allNotesOff();
   updateKeyboardVisuals(new Set());
   for (const bar of chromaBars) bar.style.height = "0%";

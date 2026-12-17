@@ -59,12 +59,17 @@ export class WebAudioAnalyzer {
     this.noiseFloor = 0.004;
     this.minConfidence = 0.55;
     this.holdSec = 0.13;
-    this.strumSettleSec = 0.045;
+    // Wait ~65ms after strum so fresh chord dominates Blackman-windowed 4096 FFT.
+    this.strumSettleSec = 0.065;
+    this.strumLockCommitSec = 0.115;
     this.hysteresis = 0.08;
     this.silenceResetSec = 1.2;
     this.feedbackGuard = false;
     this.includeSevenths = false;
     this.trackingMode = "strum_lock";
+
+    // Sample-rate-derived ~22ms RMS slice (accurate at 44.1k, 48k, 96k).
+    this.rmsWindowSamples = Math.max(256, Math.min(fftSize, Math.round(sampleRate * 0.022)));
 
     // Reusable typed arrays (zero per-frame allocation).
     this.chromaSmooth = new Float32Array(12);
@@ -82,6 +87,8 @@ export class WebAudioAnalyzer {
     this.candidateSince = 0;
     this.stableChord = null;
     this.strumWindowOpen = false;
+    this._windowBestTpl = null;
+    this._windowBestScore = -1;
 
     this.freqStep = sampleRate / fftSize;
     this.minBin = Math.max(2, Math.floor(75 / this.freqStep));
@@ -106,15 +113,16 @@ export class WebAudioAnalyzer {
   }
 
   processFrame(timeDomain, freqDb, nowSec, activeMidiNotes = null, lastPianoTriggerTime = -10) {
-    const dt = this.lastTimeSec === null ? 0.03 : Math.max(0.005, Math.min(0.12, nowSec - this.lastTimeSec));
+    const dt = this.lastTimeSec === null ? 0.028 : Math.max(0.005, Math.min(0.12, nowSec - this.lastTimeSec));
     this.lastTimeSec = nowSec;
 
-    // Compute RMS over the most recent 1024 samples (~21ms) for fast onset response.
-    const recentLen = Math.min(1024, timeDomain.length);
+    // Sample-rate-derived ~22ms RMS window for consistent onset latency across 44.1k/48k/96k.
+    const recentLen = Math.min(this.rmsWindowSamples, timeDomain.length);
     const startIdx = timeDomain.length - recentLen;
     let sumSq = 0;
     for (let i = startIdx; i < timeDomain.length; i++) {
-      sumSq += timeDomain[i] * timeDomain[i];
+      const s = timeDomain[i];
+      if (Number.isFinite(s)) sumSq += s * s;
     }
     const rms = Math.sqrt(sumSq / recentLen);
 
@@ -132,7 +140,9 @@ export class WebAudioAnalyzer {
       this.strumTimes.push(nowSec);
       if (this.strumTimes.length > 12) this.strumTimes.shift();
       this.strumWindowOpen = true;
-      for (let i = 0; i < 12; i++) this.chromaSmooth[i] *= 0.25;
+      this._windowBestTpl = null;
+      this._windowBestScore = -1;
+      for (let i = 0; i < 12; i++) this.chromaSmooth[i] *= 0.2;
     }
 
     // Time-normalized RMS baseline so 120Hz phones and 60Hz laptops have identical strum sensitivity.
@@ -145,6 +155,8 @@ export class WebAudioAnalyzer {
       } else if (nowSec - this.silenceSince >= this.silenceResetSec) {
         this.stableChord = null;
         this.strumWindowOpen = false;
+        this._windowBestTpl = null;
+        this._windowBestScore = -1;
         this.chromaSmooth.fill(0);
       }
       const decay = Math.exp(-dt / 0.08);
@@ -165,7 +177,7 @@ export class WebAudioAnalyzer {
 
     this.silenceSince = null;
 
-    // Estimate spectral noise baseline (mean dB in guitar band) to reject room hum.
+    // Sanitize -Infinity / NaN bins before estimating dynamic spectral noise baseline.
     let dbSum = 0;
     let dbCount = 0;
     let maxDb = -120;
@@ -180,7 +192,7 @@ export class WebAudioAnalyzer {
     const avgDb = dbCount > 0 ? dbSum / dbCount : -90;
     const peakThresholdDb = Math.max(avgDb + 6.0, maxDb - 28.0);
 
-    // Local peak picking with parabolic frequency interpolation.
+    // Local peak picking with sanitized neighbor clamping (prevents -Infinity / NaN interpolation).
     const chroma = this._chromaWork;
     chroma.fill(0);
     let bassPc = -1;
@@ -191,14 +203,18 @@ export class WebAudioAnalyzer {
 
     for (let i = this.minBin; i <= this.maxBin; i++) {
       const v = freqDb[i];
-      if (v < peakThresholdDb) continue;
-      const left = freqDb[i - 1];
-      const right = freqDb[i + 1];
+      if (!Number.isFinite(v) || v < peakThresholdDb) continue;
+      const rawL = freqDb[i - 1];
+      const rawR = freqDb[i + 1];
+      const left = Number.isFinite(rawL) ? Math.max(-120, rawL) : -120;
+      const right = Number.isFinite(rawR) ? Math.max(-120, rawR) : -120;
       if (v >= left && v >= right) {
         const denom = left - 2 * v + right;
         const delta = Math.abs(denom) > 1e-6 ? (0.5 * (left - right)) / denom : 0;
-        const clampedDelta = Math.max(-0.5, Math.min(0.5, delta));
+        const clampedDelta = Number.isFinite(delta) ? Math.max(-0.5, Math.min(0.5, delta)) : 0;
         const freq = (i + clampedDelta) * this.freqStep;
+        if (!Number.isFinite(freq) || freq <= 0) continue;
+
         peakFreqs.push(freq);
         peakDbs.push(v);
         if (v > strongestPeakDb) strongestPeakDb = v;
@@ -230,14 +246,18 @@ export class WebAudioAnalyzer {
       }
     }
 
-    // Attenuate pitch classes currently sounding on the piano to prevent open-speaker self-locking.
+    const sinceStrum = nowSec - this.lastStrumTime;
+
+    // Feedback Guard: soften attenuation to -20% right after a fresh guitar strum so shared
+    // chord tones (e.g. G -> Em or G -> C) remain strong, then apply -45% during steady sustain.
     if (this.feedbackGuard && activeMidiNotes && activeMidiNotes.size > 0) {
+      const atten = sinceStrum <= 0.22 ? 0.8 : 0.55;
       this._soundingMask.fill(0);
       for (const note of activeMidiNotes) {
         this._soundingMask[((note % 12) + 12) % 12] = 1;
       }
       for (let pc = 0; pc < 12; pc++) {
-        if (this._soundingMask[pc]) chroma[pc] *= 0.55;
+        if (this._soundingMask[pc]) chroma[pc] *= atten;
       }
     }
 
@@ -277,8 +297,7 @@ export class WebAudioAnalyzer {
       };
     }
 
-    const sinceStrum = nowSec - this.lastStrumTime;
-    const stickyMargin = sinceStrum < 0.25 ? 0.03 : this.hysteresis;
+    const stickyMargin = sinceStrum < 0.28 ? 0.025 : this.hysteresis;
 
     let best = TEMPLATES[0];
     let bestScore = -1;
@@ -304,7 +323,8 @@ export class WebAudioAnalyzer {
       }
     }
 
-    if ((this.trackingMode !== "individual" && sinceStrum < this.strumSettleSec) || bestScore < this.minConfidence) {
+    // Wait ~65ms after strum so fresh notes dominate the 4096 Blackman window.
+    if (this.trackingMode !== "individual" && sinceStrum < this.strumSettleSec) {
       return {
         chordName: this.stableChord ? this.stableChord.label : null,
         root: this.stableChord ? this.stableChord.root : null,
@@ -318,8 +338,9 @@ export class WebAudioAnalyzer {
       };
     }
 
-    if (this.trackingMode === "strum_lock" && this.stableChord) {
-      if (!this.strumWindowOpen || sinceStrum > 0.26) {
+    // In strum_lock mode, track the highest-confidence candidate across ~65-115ms before committing.
+    if (this.trackingMode === "strum_lock") {
+      if (this.stableChord && (!this.strumWindowOpen || sinceStrum > 0.28)) {
         this.strumWindowOpen = false;
         return {
           chordName: this.stableChord.label,
@@ -333,6 +354,47 @@ export class WebAudioAnalyzer {
           detectedMidi,
         };
       }
+
+      if (bestScore >= this.minConfidence && bestScore >= this._windowBestScore) {
+        this._windowBestScore = bestScore;
+        this._windowBestTpl = best;
+      }
+
+      if (this._windowBestTpl && (sinceStrum >= this.strumLockCommitSec || !this.stableChord)) {
+        if (sinceStrum >= this.strumLockCommitSec || this._windowBestScore >= 0.72) {
+          this.stableChord = this._windowBestTpl;
+          if (sinceStrum >= this.strumLockCommitSec) {
+            this.strumWindowOpen = false;
+          }
+        }
+      }
+
+      const chosen = this.stableChord;
+      return {
+        chordName: chosen ? chosen.label : null,
+        root: chosen ? chosen.root : null,
+        quality: chosen ? chosen.quality : null,
+        confidence: bestScore,
+        rms,
+        strumDetected,
+        bpm: this.estimateBpm(),
+        chroma: displayChroma,
+        detectedMidi,
+      };
+    }
+
+    if (bestScore < this.minConfidence) {
+      return {
+        chordName: this.stableChord ? this.stableChord.label : null,
+        root: this.stableChord ? this.stableChord.root : null,
+        quality: this.stableChord ? this.stableChord.quality : null,
+        confidence: bestScore,
+        rms,
+        strumDetected,
+        bpm: this.estimateBpm(),
+        chroma: displayChroma,
+        detectedMidi,
+      };
     }
 
     if (best.label !== this.candidateLabel) {
@@ -340,21 +402,15 @@ export class WebAudioAnalyzer {
       this.candidateSince = nowSec;
     }
 
-    let requiredHold;
-    if (this.trackingMode === "individual") {
-      requiredHold = Math.max(this.holdSec, 0.2);
-    } else if (this.trackingMode === "strum_lock") {
-      requiredHold = 0.055;
-    } else {
-      requiredHold = sinceStrum < 0.3 ? 0.065 : this.holdSec;
-    }
+    const requiredHold =
+      this.trackingMode === "individual"
+        ? Math.max(this.holdSec, 0.2)
+        : sinceStrum < 0.3
+          ? 0.065
+          : this.holdSec;
 
-    const heldEnough = nowSec - this.candidateSince >= requiredHold;
-    if (heldEnough || !this.stableChord) {
+    if (nowSec - this.candidateSince >= requiredHold || !this.stableChord) {
       this.stableChord = best;
-      if (heldEnough && this.trackingMode === "strum_lock" && sinceStrum >= this.strumSettleSec) {
-        this.strumWindowOpen = false;
-      }
     }
 
     const chosen = this.stableChord;
