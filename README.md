@@ -8,6 +8,42 @@ This branch hosts the zero-build, static **Web Audio + Web MIDI** edition of **S
 
 ---
 
+## How It Works
+
+SixthSense Web runs 100% locally inside your browser tab at ~35 Hz (~28 ms ticks) with zero backend server:
+
+```mermaid
+flowchart LR
+    A["Guitar Audio<br/>(Mic / Interface)"] --> B["Web Audio API<br/>(Raw Mic + 4096 FFT)"]
+    B --> C["Analyzer<br/>analyzer.js"]
+    C -->|"Chord / Pitch / Strum / BPM"| D["Accompanist / Trader / Looper<br/>accompanist.js & riff_trader.js"]
+    D -->|"Note On / Note Off"| E["Web MIDI API<br/>(CASIO USB-MIDI)"]
+    D -->|"Fallback Synth"| F["Browser Synth<br/>(Low-Pass + Limiter)"]
+    C --> G["Live Studio UI<br/>(Chroma Bars & Piano Keys)"]
+    D --> G
+```
+
+### 1. Raw Mic Capture (`app.js`)
+* Captures audio via `navigator.mediaDevices.getUserMedia()` with `echoCancellation`, `noiseSuppression`, and `autoGainControl` explicitly **disabled**—preventing phones (like Pixel/Android) from filtering out sustained guitar chords as background noise or adding voice-DSP lag.
+* Uses an `AudioContext({ latencyHint: "interactive" })` wired to a `4096`-sample `AnalyserNode` (`smoothingTimeConstant = 0`).
+
+### 2. Real-Time DSP Analysis (`analyzer.js`)
+* **Strum & Tempo Detection:** Computes RMS over the most recent ~21 ms of audio against a time-normalized RMS baseline (`tau = 120 ms`) so strum detection feels identical on 120 Hz phones and 60 Hz laptops. Median inter-strum intervals estimate live BPM (`60–170 BPM`).
+* **Peak-Picked dB Chromagram:** Computes a dynamic spectral noise floor across `75 – 1400 Hz`, finds local spectral peaks with parabolic frequency interpolation, maps peaks into 12 pitch classes (`C`–`B`), and adds a bass-root boost (`75 – 230 Hz`).
+* **Chord Scoring & Stability:** Scores against Major/Minor (and optional Dominant 7th) templates with an out-of-chord penalty, hysteresis stickiness, post-strum settle delay (`45 ms`), and `Strum-Lock` / `Individual` / `Continuous` tracking modes. After `1.2s` of silence, locked state clears automatically.
+* **Fundamental Pitch Extraction:** Finds the lowest strong spectral peak (`80 – 1100 Hz`) for single-note **Trade Riffs** tracking.
+
+### 3. Accompaniment, Voice Leading & Interactive Modes (`accompanist.js`, `riff_trader.js`)
+* **Smooth Voice Leading:** Picks the closest chord inversion around Middle C–E5 with bass wrapped into `G#2–G3`, then schedules rhythmic steps across 8 piano styles (`ballad`, `sustained`, `arpeggio`, `bass`, `reggae_skank`, `blues_shuffle`, `alberti`, `coldplay_pulse`).
+* **Trade Riffs:** Records your monophonic guitar riff until you pause (`~0.45s`), skips FFT analysis while the piano answers back (zero feedback + lower battery use), and hands back to you when finished.
+* **Teach & Solo Looper:** Records 4 chords + BPM while you play, then automatically loops the backing track so you can solo freely.
+
+### 4. Web MIDI & Browser Synth Output (`accompanist.js`)
+* **Web MIDI (`navigator.requestMIDIAccess()`):** Sends clean `note_on` / `note_off` messages directly to `CASIO USB-MIDI` (preserving natural piano sustain/reverb tails between beats), reserving MIDI **All Notes Off (CC 123)** strictly for Stop/Reset.
+* **Browser Synth:** Routes polyphonic triangle-wave voices through a shared `3200 Hz` low-pass filter and `DynamicsCompressorNode` limiter so chords sound warm and never clip on phone or laptop speakers.
+
+---
+
 ## Features
 
 * **Direct USB-MIDI + Built-In Synth:** Auto-detects class-compliant USB-MIDI keyboards like the **Casio Casiotone CT-S100 (`CASIO USB-MIDI`)**, or plays through your device speakers/headphones with the built-in **Browser Synth**.
