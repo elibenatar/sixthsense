@@ -95,11 +95,14 @@ export class WebAccompanist {
     this.style = style;
     this.defaultBpm = 90;
     this.silenceTimeout = 1.4;
+    this.feedbackGuard = true;
     this.currentChord = null;
     this.currentRoot = null;
     this.currentQuality = null;
     this.lastSoundTime = 0;
+    this.lastGuitarActivityTime = 0;
     this.lastStepTime = 0;
+    this.lastTriggerTime = -10;
     this.stepIndex = 0;
   }
 
@@ -122,6 +125,19 @@ export class WebAccompanist {
       this.stepIndex = 0;
       this.triggerStep(output, true);
       this.lastStepTime = nowSec;
+      this.lastTriggerTime = nowSec;
+      this.lastGuitarActivityTime = nowSec;
+      return;
+    }
+
+    if (detection.strumDetected) {
+      this.lastGuitarActivityTime = nowSec;
+    } else if (this.feedbackGuard && nowSec - this.lastGuitarActivityTime > 2.4) {
+      // Prevent open-speaker sustain from keeping itself alive forever after guitar stops.
+      output.allNotesOff();
+      this.currentChord = null;
+      this.currentRoot = null;
+      this.currentQuality = null;
       return;
     }
 
@@ -132,10 +148,12 @@ export class WebAccompanist {
     if (detection.strumDetected && (this.style === "sustained" || this.style === "ballad")) {
       this.triggerStep(output, false);
       this.lastStepTime = nowSec;
+      this.lastTriggerTime = nowSec;
       this.stepIndex += 1;
     } else if (this.style !== "sustained" && nowSec - this.lastStepTime >= sub) {
       this.triggerStep(output, false);
       this.lastStepTime = nowSec;
+      this.lastTriggerTime = nowSec;
       this.stepIndex += 1;
     }
   }

@@ -8,6 +8,8 @@ const styleSelect = document.getElementById("styleSelect");
 const voiceSelect = document.getElementById("voiceSelect");
 const gateSlider = document.getElementById("gateSlider");
 const gateVal = document.getElementById("gateVal");
+const feedbackGuardToggle = document.getElementById("feedbackGuardToggle");
+const feedbackGuardLabel = document.getElementById("feedbackGuardLabel");
 const chordDisplay = document.getElementById("chordDisplay");
 const strumBadge = document.getElementById("strumBadge");
 const confText = document.getElementById("confText");
@@ -167,7 +169,9 @@ async function start() {
 
   analyzer = new WebAudioAnalyzer(audioCtx.sampleRate, analyserNode.fftSize);
   analyzer.noiseFloor = Number(gateSlider.value);
+  analyzer.feedbackGuard = feedbackGuardToggle.checked;
   accompanist = new WebAccompanist(styleSelect.value);
+  accompanist.feedbackGuard = feedbackGuardToggle.checked;
 
   const timeBuf = new Float32Array(analyserNode.fftSize);
   const freqDbBuf = new Float32Array(analyserNode.frequencyBinCount);
@@ -183,7 +187,13 @@ async function start() {
     analyserNode.getFloatFrequencyData(freqDbBuf);
 
     const nowSec = performance.now() / 1000;
-    const det = analyzer.processFrame(timeBuf, freqDbBuf, nowSec);
+    const det = analyzer.processFrame(
+      timeBuf,
+      freqDbBuf,
+      nowSec,
+      output.activeNotes,
+      accompanist.lastTriggerTime
+    );
     accompanist.update(det, output, nowSec);
 
     chordDisplay.textContent = det.chordName || "---";
@@ -251,6 +261,12 @@ voiceSelect.addEventListener("change", () => {
 gateSlider.addEventListener("input", () => {
   gateVal.textContent = Number(gateSlider.value).toFixed(3);
   if (analyzer) analyzer.noiseFloor = Number(gateSlider.value);
+});
+feedbackGuardToggle.addEventListener("change", () => {
+  const on = feedbackGuardToggle.checked;
+  feedbackGuardLabel.textContent = on ? "On (recommended for speakers)" : "Off (use with headphones / interface)";
+  if (analyzer) analyzer.feedbackGuard = on;
+  accompanist.feedbackGuard = on;
 });
 
 initMidiAndAudioDevices();

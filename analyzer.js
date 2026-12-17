@@ -59,6 +59,7 @@ export class WebAudioAnalyzer {
     this.noiseFloor = 0.004;
     this.minConfidence = 0.52;
     this.stabilityFrames = 2;
+    this.feedbackGuard = true;
 
     this.chromaSmooth = new Float32Array(12);
     this.prevRms = 0;
@@ -90,7 +91,7 @@ export class WebAudioAnalyzer {
     return Math.round(bpm * 10) / 10;
   }
 
-  processFrame(timeDomain, freqDb, nowSec) {
+  processFrame(timeDomain, freqDb, nowSec, activeMidiNotes = null, lastPianoTriggerTime = -10) {
     // Compute RMS over the most recent 1024 samples (~21ms) for fast onset response.
     const recentLen = Math.min(1024, timeDomain.length);
     const startIdx = timeDomain.length - recentLen;
@@ -100,8 +101,14 @@ export class WebAudioAnalyzer {
     }
     const rms = Math.sqrt(sumSq / recentLen);
 
+    const inBlanking = this.feedbackGuard && nowSec - lastPianoTriggerTime < 0.16;
     let strumDetected = false;
-    if (rms > this.noiseFloor * 1.8 && rms > this.prevRms * 1.45 && nowSec - this.lastStrumTime > 0.12) {
+    if (
+      !inBlanking &&
+      rms > this.noiseFloor * 1.8 &&
+      rms > this.prevRms * 1.45 &&
+      nowSec - this.lastStrumTime > 0.12
+    ) {
       strumDetected = true;
       this.lastStrumTime = nowSec;
       this.strumTimes.push(nowSec);
@@ -167,6 +174,13 @@ export class WebAudioAnalyzer {
           bassPc = pc;
         }
       }
+    }
+
+    // Attenuate pitch classes currently sounding on the piano to prevent open-speaker self-locking.
+    if (this.feedbackGuard && activeMidiNotes && activeMidiNotes.size > 0) {
+      const soundingPcs = new Set();
+      for (const note of activeMidiNotes) soundingPcs.add(((note % 12) + 12) % 12);
+      for (const pc of soundingPcs) chroma[pc] *= 0.55;
     }
 
     // Fast snap on strum, responsive smoothing while sustaining.
