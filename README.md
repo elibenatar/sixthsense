@@ -34,20 +34,20 @@ flowchart LR
 * **Fundamental Pitch Extraction:** Finds the lowest strong spectral peak (`80 – 1100 Hz`) for single-note **Trade Riffs** tracking.
 
 ### 3. Decoupled Lookahead Scheduler, Voice Leading & Interactive Modes (`accompanist.js`, `riff_trader.js`)
-* **Jitter-Free Note Timing:** Note playback is decoupled from the ~35 Hz analysis/UI loop via an independent `20 ms` lookahead scheduler (`55 ms` lookahead window), scheduling exact timestamps with `audioCtx.currentTime` (Browser Synth) and `MIDIOutput.send(bytes, timestampMs)` (Web MIDI) so grooves like `reggae_skank`, `blues_shuffle`, and `arpeggio` stay rock-steady.
+* **Hardware-Synced Lookahead Clock:** Note playback is decoupled from the ~35 Hz analysis/UI loop via an independent `20 ms` scheduler (`55 ms` lookahead) driven by **`audioCtx.currentTime`** as the single master clock. Browser Synth notes schedule directly on `audioCtx.currentTime`, while Web MIDI timestamps convert freshly each tick (`performance.now() + (targetAudioTime - audioCtx.currentTime) * 1000`) so grooves stay tight with zero long-session drift.
 * **Smooth Voice Leading:** Picks the closest chord inversion around Middle C–E5 with bass wrapped into `G#2–G3`, then schedules rhythmic steps across 8 piano styles (`ballad`, `sustained`, `arpeggio`, `bass`, `reggae_skank`, `blues_shuffle`, `alberti`, `coldplay_pulse`).
 * **Trade Riffs:** Records your monophonic guitar riff until you pause (`~0.45s`), skips FFT analysis while the piano answers back on the lookahead clock, and hands back to you when finished.
 * **Teach & Solo Looper:** Records 4 chords + BPM while you play, then automatically loops the backing track on the lookahead clock so you can solo freely.
 
 ### 4. Web MIDI & Browser Synth Output (`accompanist.js`)
-* **Web MIDI (`navigator.requestMIDIAccess()`):** Sends timestamped `note_on` / `note_off` messages directly to `CASIO USB-MIDI` (preserving natural piano sustain/reverb tails between beats), reserving MIDI **All Notes Off (CC 123)** strictly for Stop/Reset.
+* **Web MIDI (`navigator.requestMIDIAccess()`):** Lists all connected USB-MIDI outputs (auto-selecting Casio if present, and supporting any controller such as Roland FP-10), lets you pick any **MIDI Channel (1–16)** and choose **Keep Keyboard Voice (No PC)** to preserve your keyboard's onboard panel voice, and sends clean timestamped `note_on` / `note_off` messages (reserving CC 123 strictly for Stop/Reset).
 * **Browser Synth:** Schedules polyphonic triangle-wave voices on `audioCtx.currentTime` through a shared `3200 Hz` low-pass filter and `DynamicsCompressorNode` limiter so chords sound warm and never clip on phone or laptop speakers.
 
 ---
 
 ## Features
 
-* **Direct USB-MIDI + Built-In Synth:** Auto-detects class-compliant USB-MIDI keyboards like the **Casio Casiotone CT-S100 (`CASIO USB-MIDI`)**, or plays through your device speakers/headphones with the built-in **Browser Synth**.
+* **Any USB-MIDI Keyboard + Built-In Synth:** Enumerates all connected Web MIDI ports with selectable **MIDI Channel (1–16)** and **Keep Keyboard Voice** support, or plays directly through your speakers/headphones using the built-in **Browser Synth**.
 * **Raw Low-Latency Audio Pipeline:** Disables browser voice filtering (`echoCancellation`, `noiseSuppression`, `autoGainControl`) and runs a `4096`-sample FFT with dB noise-floor rejection, parabolic peak picking, bass-root weighting, and frame-rate-independent smoothing (smooth on both 60 Hz laptops and 120 Hz phones).
 * **Smooth Voice Leading:** Automatically picks the closest chord inversion around Middle C–E5 for natural piano transitions (toggleable on/off).
 * **Live Visual Studio:** Real-time detected chord/note readout, confidence bar, strum indicator, BPM estimate, 12-note pitch spectrum (`C`–`B`), and interactive piano keyboard (`G2 – G5`).

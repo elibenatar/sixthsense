@@ -113,9 +113,19 @@ export class WebOutput {
     this.midiPort = port;
   }
 
+  setChannel(ch) {
+    const next = Math.max(0, Math.min(15, Number(ch) | 0));
+    if (next === this.channel) return;
+    this.allNotesOff();
+    this.channel = next;
+  }
+
   setVoice(program) {
+    if (program === "keep" || program === null || program === undefined || Number.isNaN(Number(program))) {
+      return;
+    }
     if (this.midiPort) {
-      this.midiPort.send([0xc0 | this.channel, program & 0x7f]);
+      this.midiPort.send([0xc0 | this.channel, Number(program) & 0x7f]);
     }
   }
 

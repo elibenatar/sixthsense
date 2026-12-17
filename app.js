@@ -10,6 +10,7 @@ const SCHEDULER_INTERVAL_MS = 20; // Decoupled 50 Hz lookahead clock for jitter-
 const toggleBtn = document.getElementById("toggleBtn");
 const audioSelect = document.getElementById("audioSelect");
 const midiSelect = document.getElementById("midiSelect");
+const channelSelect = document.getElementById("channelSelect");
 const styleSelect = document.getElementById("styleSelect");
 const voiceSelect = document.getElementById("voiceSelect");
 const gateSlider = document.getElementById("gateSlider");
@@ -168,13 +169,14 @@ function refreshMidiOutputs() {
 }
 
 function applyMidiSelection() {
+  output.setChannel(Number(channelSelect.value));
   if (!midiAccess || midiSelect.value === "synth") {
     output.setMidiPort(null);
     return;
   }
   const port = midiAccess.outputs.get(midiSelect.value) || null;
   output.setMidiPort(port);
-  output.setVoice(Number(voiceSelect.value));
+  output.setVoice(voiceSelect.value);
 }
 
 function updateKeyboardVisuals(activeNotes) {
@@ -242,11 +244,11 @@ async function start() {
   toggleBtn.classList.add("active");
   statusText.textContent = `Listening (${audioCtx.sampleRate} Hz, raw mic + lookahead clock)...`;
 
-  // Decoupled lookahead scheduler: drives rhythmic hits with hardware-accurate timestamps
-  // independent of the ~35 Hz analysis/UI frame loop.
+  // Decoupled lookahead scheduler driven by audioCtx.currentTime (hardware audio master clock).
+  // Web MIDI timestamps are converted freshly each tick from (targetAudioTime - audioCtx.currentTime).
   schedulerId = setInterval(() => {
-    if (!running) return;
-    const nowSec = performance.now() / 1000;
+    if (!running || !audioCtx) return;
+    const nowSec = audioCtx.currentTime;
     const mode = trackingModeSelect.value;
 
     if (TRADE_MODES.has(mode)) {
@@ -269,13 +271,13 @@ async function start() {
   let lastTickMs = 0;
 
   const tick = (nowMs) => {
-    if (!running) return;
+    if (!running || !audioCtx) return;
     rafId = requestAnimationFrame(tick);
 
     if (nowMs - lastTickMs < ANALYSIS_INTERVAL_MS) return;
     lastTickMs = nowMs;
 
-    const nowSec = nowMs / 1000;
+    const nowSec = audioCtx.currentTime;
     const mode = trackingModeSelect.value;
 
     let det;
@@ -410,11 +412,15 @@ toggleBtn.addEventListener("click", () => {
 });
 
 midiSelect.addEventListener("change", applyMidiSelection);
+channelSelect.addEventListener("change", () => {
+  output.setChannel(Number(channelSelect.value));
+  output.setVoice(voiceSelect.value);
+});
 styleSelect.addEventListener("change", () => {
   accompanist.style = styleSelect.value;
 });
 voiceSelect.addEventListener("change", () => {
-  output.setVoice(Number(voiceSelect.value));
+  output.setVoice(voiceSelect.value);
 });
 gateSlider.addEventListener("input", () => {
   gateVal.textContent = Number(gateSlider.value).toFixed(3);
@@ -447,7 +453,8 @@ feedbackGuardToggle.addEventListener("change", () => {
   accompanist.feedbackGuard = on;
 });
 lockLoopBtn.addEventListener("click", () => {
-  if (looper.lockNow(performance.now() / 1000)) {
+  const nowSec = audioCtx ? audioCtx.currentTime : performance.now() / 1000;
+  if (looper.lockNow(nowSec)) {
     prevSessionStr = "LOOP LOCKED — Solo freely!";
     sessionText.textContent = prevSessionStr;
   }
