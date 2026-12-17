@@ -22,6 +22,15 @@ def _meter_bar(value: float, width: int = 24, filled_style: str = "green") -> Te
     return bar
 
 
+def _control_cell(key: str, label: str, value: str, value_style: str = "white") -> Text:
+    """Format one hotkey + setting slot cleanly."""
+    t = Text()
+    t.append(f"[{key}]", style="bold cyan")
+    t.append(f" {label:<12}: ", style="dim")
+    t.append(value, style=value_style)
+    return t
+
+
 def render_dashboard(
     detection: ChordDetection,
     active_notes: set[int],
@@ -30,6 +39,7 @@ def render_dashboard(
     style: str,
     voice: str,
     status_text: str = "",
+    mode: str = "strum_lock",
     channel: int = 1,
     gate: float = 0.004,
     feedback_guard: bool = False,
@@ -71,35 +81,48 @@ def render_dashboard(
 
     grid.add_row(left, right)
 
-    fg_str = "ON" if feedback_guard else "OFF"
-    vl_str = "ON" if voice_leading else "OFF"
-    chords_str = "+7ths" if include_sevenths else "Basic"
-
     meta = Table.grid(expand=True, padding=(0, 1))
     meta.add_row(Text(""))
     if status_text:
         meta.add_row(Text(f"Session     : {status_text}", style="bold yellow"))
     meta.add_row(Text(f"Piano Notes : {notes_str}", style="bold green"))
     meta.add_row(Text(f"Audio In    : {audio_name}", style="dim"))
-    meta.add_row(Text(f"MIDI Out    : {midi_name} (Ch {channel})", style="dim"))
-    meta.add_row(
-        Text(
-            f"Settings    : style={style} | voice={voice} | gate={gate:.3f} | "
-            f"lead={vl_str} | fg={fg_str} | chords={chords_str}",
-            style="dim",
-        )
+    meta.add_row(Text(""))
+    meta.add_row(Text("Controls (press key to toggle / cycle)", style="bold white"))
+
+    short_midi = midi_name if len(midi_name) <= 24 else midi_name[:23] + "…"
+    controls = Table.grid(expand=True, padding=(0, 2))
+    controls.add_column(ratio=1)
+    controls.add_column(ratio=1)
+    controls.add_row(
+        _control_cell("M", "Mode", mode, "bold bright_white"),
+        _control_cell("P", "MIDI Port", short_midi, "white"),
     )
-    meta.add_row(
-        Text(
-            "Keys: [M] Mode  [S] Style  [V] Voice  [C] Ch  [P] Port  [G] Gate  "
-            "[F] Feedback  [L] Lead  [7] 7ths  [K] LockLoop  [R] Reset  [Q] Quit",
-            style="italic cyan",
-        )
+    controls.add_row(
+        _control_cell("S", "Style", style, "bold bright_white"),
+        _control_cell("C", "Channel", f"Ch {channel}", "white"),
+    )
+    controls.add_row(
+        _control_cell("V", "Voice", voice, "white"),
+        _control_cell("G", "Mic Gate", f"{gate:.3f}", "white"),
+    )
+    controls.add_row(
+        _control_cell("7", "Chord Set", "+7ths" if include_sevenths else "Basic", "white"),
+        _control_cell("L", "Voice Lead", "ON" if voice_leading else "OFF", "green" if voice_leading else "dim"),
+    )
+    controls.add_row(
+        _control_cell("F", "Feedback", "ON" if feedback_guard else "OFF", "yellow" if feedback_guard else "dim"),
+        _control_cell("K", "Lock Loop", "Ready" if mode == "teach_loop" else "(Teach & Solo)", "yellow" if mode == "teach_loop" else "dim"),
+    )
+    controls.add_row(
+        _control_cell("R", "Reset", "All Notes Off", "dim"),
+        _control_cell("Q", "Quit", "Exit cleanly", "dim"),
     )
 
     outer = Table.grid(expand=True)
     outer.add_row(grid)
     outer.add_row(meta)
+    outer.add_row(controls)
 
     return Panel(
         Align.left(outer),

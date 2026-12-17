@@ -376,6 +376,7 @@ def main() -> None:
                             ctrl.style,
                             ctrl.voice,
                             status_text=status,
+                            mode=ctrl.mode,
                             channel=ctrl.channel + 1,
                             gate=ctrl.gate,
                             feedback_guard=ctrl.feedback_guard,
