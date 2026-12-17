@@ -2,8 +2,6 @@
 
 **SixthSense** is a real-time guitar-to-piano accompaniment engine written in Python. It listens to your guitar through a microphone or USB audio interface, detects chords, strums, riffs, and tempo in real time, and sends automated piano accompaniment over USB-MIDI to a **Casio Casiotone CT-S100** (or any class-compliant USB-MIDI keyboard).
 
-> **Try it in your browser (no install needed):** https://elibenatar.github.io/sixthsense/ *(Chrome / Edge for Web MIDI, or any browser with built-in synth)*
-
 ![SixthSense Terminal Dashboard](docs/dashboard-preview.svg)
 
 ---
