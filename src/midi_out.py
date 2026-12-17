@@ -1,4 +1,4 @@
-"""MIDI output module for SixthSense (Casio CT-S100 / USB-MIDI)."""
+"""MIDI output module for SixthSense (Casio CT-S100 / any USB-MIDI keyboard)."""
 
 from __future__ import annotations
 
@@ -7,7 +7,8 @@ import mido
 
 NOTE_NAMES = ("C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B")
 
-VOICES: dict[str, int] = {
+VOICES: dict[str, int | None] = {
+    "keep": None,
     "piano": 0,
     "bright_piano": 1,
     "electric_piano": 4,
@@ -40,7 +41,7 @@ def find_casio_port(ports: Iterable[str] | None = None) -> str | None:
 
 
 class MidiOutput:
-    """Manages a MIDI output port with safe note tracking and cleanup."""
+    """Manages a MIDI output port with safe note tracking, channel switching, and cleanup."""
 
     def __init__(
         self,
@@ -48,7 +49,7 @@ class MidiOutput:
         channel: int = 0,
         dry_run: bool = False,
     ) -> None:
-        self.channel = channel
+        self.channel = max(0, min(15, int(channel)))
         self.dry_run = dry_run
         self._active_notes: set[int] = set()
         self._port: mido.ports.BaseOutput | None = None
@@ -64,7 +65,7 @@ class MidiOutput:
                 target = available[0]
             else:
                 raise RuntimeError(
-                    "No MIDI output ports found. Plug in your CT-S100 via USB or use --dry-run."
+                    "No MIDI output ports found. Plug in your keyboard via USB or use --dry-run."
                 )
 
         self.port_name = target
@@ -81,13 +82,41 @@ class MidiOutput:
         """Return a copy of currently sounding MIDI note numbers."""
         return set(self._active_notes)
 
-    def set_voice(self, voice: str | int) -> None:
-        """Send a General MIDI Program Change for the given voice name or program number."""
+    def set_port(self, port_name: str | None) -> None:
+        """Switch to another MIDI output port (or None for dry-run)."""
+        self.all_notes_off()
+        if self._port is not None:
+            self._port.close()
+            self._port = None
+
+        if port_name is None:
+            self.dry_run = True
+            self.port_name = "Dry Run (No MIDI)"
+            return
+
+        self.dry_run = False
+        self.port_name = port_name
+        self._port = mido.open_output(port_name)
+
+    def set_channel(self, channel: int) -> None:
+        """Switch MIDI channel (0-15) after safely releasing active notes on the old channel."""
+        next_ch = max(0, min(15, int(channel)))
+        if next_ch == self.channel:
+            return
+        self.all_notes_off()
+        self.channel = next_ch
+
+    def set_voice(self, voice: str | int | None) -> None:
+        """Send a General MIDI Program Change, or skip if 'keep' / None."""
+        if voice is None:
+            return
         if isinstance(voice, str):
             key = voice.lower().strip()
             if key not in VOICES:
                 raise ValueError(f"Unknown voice '{voice}'. Choose from: {', '.join(VOICES)}")
             program = VOICES[key]
+            if program is None:
+                return
         else:
             program = int(voice)
 

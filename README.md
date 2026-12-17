@@ -101,15 +101,17 @@ python -m src.main --wav path\to\guitar.wav --dry-run
 | `--fast` | `False` | Process `--wav` as fast as possible without real-time sleep. |
 | `--audio-device ID` | Default | Audio input device index or name. |
 | `--midi-port NAME` | Auto (`Casio`) | MIDI output port name. |
+| `--channel 1..16` | `1` | MIDI channel (`1–16`). |
 | `--style STYLE` | `ballad` | Accompaniment style: `sustained`, `ballad`, `arpeggio`, `bass`, `reggae_skank`, `blues_shuffle`, `alberti`, `coldplay_pulse`. |
 | `--mode MODE` | `strum_lock` | Jam/tracking mode: `strum_lock`, `individual`, `continuous`, `trade_mirror`, `trade_harmony`, `trade_answer`, `teach_loop`. |
-| `--voice VOICE` | `piano` | MIDI voice: `piano`, `bright_piano`, `electric_piano`, `harpsichord`, `organ`, `strings`, `pad`. |
+| `--voice VOICE` | `piano` | MIDI voice: `keep` (preserve keyboard panel voice), `piano`, `bright_piano`, `electric_piano`, `harpsichord`, `organ`, `strings`, `pad`. |
 | `--gate FLOAT` | `0.004` | Mic noise gate RMS threshold. |
-| `--feedback-guard` | `False` | Enable open-speaker feedback guard (attack blanking + self-note attenuation). |
+| `--feedback-guard` | `False` | Enable open-speaker feedback guard (attack blanking + softened-on-strum self-note attenuation). |
 | `--sevenths` | `False` | Include dominant 7th chords (default: Major/Minor triads only). |
 | `--no-voice-leading` | `False` | Disable smooth chord inversion voice leading. |
 | `--dry-run` | `False` | Run without opening a physical MIDI output port. |
-| `--no-ui` | `False` | Print plain text updates instead of the Rich terminal dashboard. |
+| `--simple-ui` | `False` | Use the lightweight non-interactive Rich dashboard instead of the clickable Textual Studio UI. |
+| `--no-ui` | `False` | Print plain text updates instead of a terminal UI. |
 
 ---
 

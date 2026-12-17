@@ -29,6 +29,7 @@ def _parse_args() -> argparse.Namespace:
     parser.add_argument("--fast", action="store_true", help="Process --wav as fast as possible (no real-time sleep).")
     parser.add_argument("--audio-device", type=str, default=None, help="Audio input device index or name.")
     parser.add_argument("--midi-port", type=str, default=None, help="MIDI output port name (auto-detects Casio).")
+    parser.add_argument("--channel", type=int, default=1, help="MIDI channel 1-16 (default: 1).")
     parser.add_argument("--style", choices=STYLES, default="ballad", help="Piano accompaniment style.")
     parser.add_argument(
         "--mode",
@@ -54,7 +55,12 @@ def _parse_args() -> argparse.Namespace:
         action="store_true",
         help="Disable smooth chord inversion voice leading.",
     )
-    parser.add_argument("--no-ui", action="store_true", help="Disable the Rich live dashboard and print plain logs.")
+    parser.add_argument(
+        "--simple-ui",
+        action="store_true",
+        help="Use the lightweight non-interactive Rich display instead of the clickable Textual Studio UI.",
+    )
+    parser.add_argument("--no-ui", action="store_true", help="Disable terminal UI and print plain logs.")
     return parser.parse_args()
 
 
@@ -76,11 +82,11 @@ def _print_devices(console: Console) -> None:
         console.print(f"  - {port}{tag}")
 
 
-def _run_midi_test(console: Console, midi_port: str | None, voice: str, dry_run: bool) -> None:
+def _run_midi_test(console: Console, midi_port: str | None, channel: int, voice: str, dry_run: bool) -> None:
     progression = [("C", 0, "maj"), ("G", 7, "maj"), ("Am", 9, "min"), ("F", 5, "maj")]
-    with MidiOutput(port_name=midi_port, dry_run=dry_run) as midi:
+    with MidiOutput(port_name=midi_port, channel=channel, dry_run=dry_run) as midi:
         midi.set_voice(voice)
-        console.print(f"[bold]Testing MIDI output:[/bold] {midi.port_name} (voice={voice})")
+        console.print(f"[bold]Testing MIDI output:[/bold] {midi.port_name} (ch={channel + 1}, voice={voice})")
         prev_chord: list[int] | None = None
         for name, root, quality in progression:
             bass, chord = build_voicing(root, quality, prev_chord=prev_chord, voice_leading=True)
@@ -103,20 +109,42 @@ def main() -> None:
         _print_devices(console)
         return
 
+    channel_idx = max(0, min(15, args.channel - 1))
+
     if args.test_midi:
-        _run_midi_test(console, args.midi_port, args.voice, args.dry_run)
+        _run_midi_test(console, args.midi_port, channel_idx, args.voice, args.dry_run)
         return
 
     audio_device: int | str | None = args.audio_device
     if audio_device is not None and audio_device.isdigit():
         audio_device = int(audio_device)
 
+    # Default live mode launches the mouse-clickable Textual Studio UI.
+    if not args.wav and not args.no_ui and not args.simple_ui:
+        from src.tui import SixthSenseTUI
+
+        app = SixthSenseTUI(
+            audio_device=audio_device,
+            midi_port=args.midi_port,
+            channel=channel_idx,
+            style=args.style,
+            mode=args.mode,
+            voice=args.voice,
+            gate=args.gate,
+            feedback_guard=args.feedback_guard,
+            include_sevenths=args.sevenths,
+            voice_leading=not args.no_voice_leading,
+            dry_run=args.dry_run,
+        )
+        app.run()
+        return
+
     analyzer_mode = args.mode if args.mode in TRACKING_MODES else "strum_lock"
     accompanist = Accompanist(style=args.style, voice_leading=not args.no_voice_leading)
     trader = RiffTrader(mode=args.mode) if args.mode in TRADE_MODES else None
     looper = ChordLooper() if args.mode == "teach_loop" else None
 
-    with MidiOutput(port_name=args.midi_port, dry_run=args.dry_run) as midi:
+    with MidiOutput(port_name=args.midi_port, channel=channel_idx, dry_run=args.dry_run) as midi:
         midi.set_voice(args.voice)
 
         if args.wav:

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import unittest
 import numpy as np
 
@@ -270,6 +271,36 @@ class TestSixthSense(unittest.TestCase):
             last_piano_trigger_time=trigger_t,
         )
         self.assertTrue(det_ok.strum_detected)
+
+    def test_midi_channel_and_keep_voice(self) -> None:
+        with MidiOutput(dry_run=True, channel=3) as midi:
+            self.assertEqual(midi.channel, 3)
+            midi.set_voice("keep")  # Should not raise
+            midi.note_on(60)
+            midi.set_channel(0)
+            self.assertEqual(midi.channel, 0)
+            self.assertEqual(len(midi.active_notes), 0)
+
+    def test_textual_tui_buttons_cycle_live(self) -> None:
+        from src.tui import SixthSenseTUI
+
+        async def _exercise() -> None:
+            app = SixthSenseTUI(dry_run=True, style="ballad", mode="strum_lock", voice="piano")
+            async with app.run_test() as pilot:
+                await pilot.click("#btn-style")
+                self.assertEqual(app.current_style, "arpeggio")
+                await pilot.click("#btn-mode")
+                self.assertEqual(app.current_mode, "individual")
+                await pilot.click("#btn-channel")
+                self.assertEqual(app._channel, 1)
+                await pilot.click("#btn-fg")
+                self.assertTrue(app._feedback_guard)
+                await pilot.click("#btn-vl")
+                self.assertFalse(app._voice_leading)
+                await pilot.click("#btn-chords")
+                self.assertTrue(app._include_sevenths)
+
+        asyncio.run(_exercise())
 
 
 if __name__ == "__main__":
