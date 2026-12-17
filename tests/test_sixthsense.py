@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import asyncio
 import unittest
 import numpy as np
 
@@ -281,26 +280,46 @@ class TestSixthSense(unittest.TestCase):
             self.assertEqual(midi.channel, 0)
             self.assertEqual(len(midi.active_notes), 0)
 
-    def test_textual_tui_buttons_cycle_live(self) -> None:
-        from src.tui import SixthSenseTUI
+    def test_live_keyboard_controls_cycle_settings(self) -> None:
+        from src.main import LiveControlState
 
-        async def _exercise() -> None:
-            app = SixthSenseTUI(dry_run=True, style="ballad", mode="strum_lock", voice="piano")
-            async with app.run_test() as pilot:
-                await pilot.click("#btn-style")
-                self.assertEqual(app.current_style, "arpeggio")
-                await pilot.click("#btn-mode")
-                self.assertEqual(app.current_mode, "individual")
-                await pilot.click("#btn-channel")
-                self.assertEqual(app._channel, 1)
-                await pilot.click("#btn-fg")
-                self.assertTrue(app._feedback_guard)
-                await pilot.click("#btn-vl")
-                self.assertFalse(app._voice_leading)
-                await pilot.click("#btn-chords")
-                self.assertTrue(app._include_sevenths)
-
-        asyncio.run(_exercise())
+        with MidiOutput(dry_run=True, channel=0) as midi:
+            analyzer = AudioAnalyzer(sample_rate=44100, tracking_mode="strum_lock")
+            accompanist = Accompanist(style="ballad")
+            trader = RiffTrader(mode="trade_mirror")
+            looper = ChordLooper()
+            ctrl = LiveControlState(
+                mode="strum_lock",
+                style="ballad",
+                voice="piano",
+                channel=0,
+                gate=0.004,
+                feedback_guard=False,
+                voice_leading=True,
+                include_sevenths=False,
+                midi=midi,
+                analyzer=analyzer,
+                accompanist=accompanist,
+                trader=trader,
+                looper=looper,
+            )
+            ctrl.handle_key("s")
+            self.assertEqual(ctrl.style, "arpeggio")
+            self.assertEqual(accompanist.style, "arpeggio")
+            ctrl.handle_key("m")
+            self.assertEqual(ctrl.mode, "individual")
+            self.assertEqual(analyzer.tracking_mode, "individual")
+            ctrl.handle_key("c")
+            self.assertEqual(ctrl.channel, 1)
+            self.assertEqual(midi.channel, 1)
+            ctrl.handle_key("f")
+            self.assertTrue(analyzer.feedback_guard)
+            ctrl.handle_key("l")
+            self.assertFalse(accompanist.voice_leading)
+            ctrl.handle_key("7")
+            self.assertTrue(analyzer.include_sevenths)
+            ctrl.handle_key("q")
+            self.assertTrue(ctrl.should_quit)
 
 
 if __name__ == "__main__":

@@ -110,8 +110,11 @@ python -m src.main --wav path\to\guitar.wav --dry-run
 | `--sevenths` | `False` | Include dominant 7th chords (default: Major/Minor triads only). |
 | `--no-voice-leading` | `False` | Disable smooth chord inversion voice leading. |
 | `--dry-run` | `False` | Run without opening a physical MIDI output port. |
-| `--simple-ui` | `False` | Use the lightweight non-interactive Rich dashboard instead of the clickable Textual Studio UI. |
-| `--no-ui` | `False` | Print plain text updates instead of a terminal UI. |
+| `--no-ui` | `False` | Print plain text updates instead of the Rich terminal dashboard. |
+
+### Live Keyboard Shortcuts (While Running)
+Press single keys anytime in the terminal without restarting:
+`[M]` Mode · `[S]` Style · `[V]` Voice · `[C]` MIDI Channel · `[P]` MIDI Port · `[G]` Mic Gate · `[F]` Feedback Guard · `[L]` Voice Leading · `[7]` +7ths · `[K]` Lock Loop · `[R]` Reset · `[Q]` Quit
 
 ---
 

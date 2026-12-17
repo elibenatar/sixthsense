@@ -30,6 +30,11 @@ def render_dashboard(
     style: str,
     voice: str,
     status_text: str = "",
+    channel: int = 1,
+    gate: float = 0.004,
+    feedback_guard: bool = False,
+    voice_leading: bool = True,
+    include_sevenths: bool = False,
 ) -> Panel:
     """Build the Rich Panel representing the current SixthSense studio state."""
     grid = Table.grid(expand=True, padding=(0, 1))
@@ -44,7 +49,7 @@ def render_dashboard(
 
     conf_pct = int(round(detection.confidence * 100))
     bpm_str = f"{detection.bpm:.1f} BPM" if detection.bpm else "--- BPM"
-    level_norm = min(1.0, detection.rms / 0.20)
+    level_norm = min(1.0, detection.rms / 0.14)
 
     notes_str = (
         ", ".join(midi_to_note_name(n) for n in sorted(active_notes))
@@ -66,15 +71,31 @@ def render_dashboard(
 
     grid.add_row(left, right)
 
+    fg_str = "ON" if feedback_guard else "OFF"
+    vl_str = "ON" if voice_leading else "OFF"
+    chords_str = "+7ths" if include_sevenths else "Basic"
+
     meta = Table.grid(expand=True, padding=(0, 1))
     meta.add_row(Text(""))
     if status_text:
         meta.add_row(Text(f"Session     : {status_text}", style="bold yellow"))
     meta.add_row(Text(f"Piano Notes : {notes_str}", style="bold green"))
     meta.add_row(Text(f"Audio In    : {audio_name}", style="dim"))
-    meta.add_row(Text(f"MIDI Out    : {midi_name}", style="dim"))
-    meta.add_row(Text(f"Mode        : style={style} | voice={voice}", style="dim"))
-    meta.add_row(Text("Press Ctrl+C to stop cleanly", style="italic dim"))
+    meta.add_row(Text(f"MIDI Out    : {midi_name} (Ch {channel})", style="dim"))
+    meta.add_row(
+        Text(
+            f"Settings    : style={style} | voice={voice} | gate={gate:.3f} | "
+            f"lead={vl_str} | fg={fg_str} | chords={chords_str}",
+            style="dim",
+        )
+    )
+    meta.add_row(
+        Text(
+            "Keys: [M] Mode  [S] Style  [V] Voice  [C] Ch  [P] Port  [G] Gate  "
+            "[F] Feedback  [L] Lead  [7] 7ths  [K] LockLoop  [R] Reset  [Q] Quit",
+            style="italic cyan",
+        )
+    )
 
     outer = Table.grid(expand=True)
     outer.add_row(grid)
