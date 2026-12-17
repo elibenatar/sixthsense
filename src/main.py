@@ -112,13 +112,6 @@ def main() -> None:
         audio_device = int(audio_device)
 
     analyzer_mode = args.mode if args.mode in TRACKING_MODES else "strum_lock"
-    analyzer = AudioAnalyzer(
-        sample_rate=44100,
-        noise_floor=args.gate,
-        feedback_guard=args.feedback_guard,
-        include_sevenths=args.sevenths,
-        tracking_mode=analyzer_mode,
-    )
     accompanist = Accompanist(style=args.style, voice_leading=not args.no_voice_leading)
     trader = RiffTrader(mode=args.mode) if args.mode in TRADE_MODES else None
     looper = ChordLooper() if args.mode == "teach_loop" else None
@@ -127,19 +120,32 @@ def main() -> None:
         midi.set_voice(args.voice)
 
         if args.wav:
-            stream_ctx = WavAudioStream(args.wav, sample_rate=44100, realtime=not args.fast)
+            stream_ctx = WavAudioStream(args.wav, sample_rate=44100, block_size=1024, realtime=not args.fast)
         else:
-            stream_ctx = LiveAudioStream(device=audio_device, sample_rate=44100)
+            stream_ctx = LiveAudioStream(device=audio_device, sample_rate=None, block_size=1024)
 
         with stream_ctx as audio:
+            analyzer = AudioAnalyzer(
+                sample_rate=audio.sample_rate,
+                noise_floor=args.gate,
+                feedback_guard=args.feedback_guard,
+                include_sevenths=args.sevenths,
+                tracking_mode=analyzer_mode,
+            )
             initial = ChordDetection(None, None, None, 0.0, 0.0, False, None)
 
             def step(chunk, sim_time: float | None = None) -> tuple[ChordDetection, str]:
                 now = time.monotonic() if sim_time is None else sim_time
+                if trader is not None and trader.phase == "responding":
+                    # Skip FFT analysis while piano is answering to save CPU and avoid bleed.
+                    det = ChordDetection(None, None, None, 0.0, 0.0, False, None)
+                    status = trader.update(det, midi, now=now)
+                    return det, status
+
                 last_trig = trader.last_trigger_time if trader else accompanist.last_trigger_time
                 det = analyzer.process_chunk(
                     chunk,
-                    timestamp=sim_time,
+                    timestamp=now,
                     active_midi_notes=midi.active_notes,
                     last_piano_trigger_time=last_trig,
                 )

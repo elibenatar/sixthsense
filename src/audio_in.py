@@ -47,11 +47,10 @@ class LiveAudioStream:
     def __init__(
         self,
         device: int | str | None = None,
-        sample_rate: int = 44100,
-        block_size: int = 2048,
+        sample_rate: int | None = None,
+        block_size: int = 1024,
     ) -> None:
         self.device = device
-        self.sample_rate = sample_rate
         self.block_size = block_size
         self._queue: queue.Queue[np.ndarray] = queue.Queue(maxsize=32)
         self._stream: sd.InputStream | None = None
@@ -59,10 +58,10 @@ class LiveAudioStream:
         if device is None:
             default_idx = sd.default.device[0]
             dev_info = sd.query_devices(default_idx)
-            self.device_name = str(dev_info["name"])
         else:
             dev_info = sd.query_devices(device)
-            self.device_name = str(dev_info["name"])
+        self.device_name = str(dev_info["name"])
+        self.sample_rate = int(sample_rate or dev_info["default_samplerate"] or 44100)
 
     def _callback(self, indata: np.ndarray, frames: int, time_info, status) -> None:
         mono = indata[:, 0].copy()
@@ -113,7 +112,7 @@ class WavAudioStream:
         self,
         wav_path: str | Path,
         sample_rate: int = 44100,
-        block_size: int = 2048,
+        block_size: int = 1024,
         realtime: bool = True,
     ) -> None:
         self.wav_path = Path(wav_path)

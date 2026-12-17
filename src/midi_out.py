@@ -127,10 +127,14 @@ class MidiOutput:
         for note in notes:
             self.note_off(note)
 
-    def all_notes_off(self) -> None:
-        """Silence all currently active notes and send MIDI All Notes Off."""
+    def release_active_notes(self) -> None:
+        """Send clean note_off for active notes without CC 123 (preserves reverb/release tail)."""
         for note in list(self._active_notes):
             self.note_off(note)
+
+    def all_notes_off(self) -> None:
+        """Panic/reset: silence all currently active notes and send MIDI All Notes Off (CC 123)."""
+        self.release_active_notes()
         if self._port is not None:
             self._port.send(
                 mido.Message("control_change", channel=self.channel, control=123, value=0)

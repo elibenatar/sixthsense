@@ -218,6 +218,59 @@ class TestSixthSense(unittest.TestCase):
             self.assertIn("LOOPING", status)
             self.assertTrue(len(midi.active_notes) > 0)
 
+    def test_strum_lock_resets_after_sustained_silence(self) -> None:
+        sr = 44100
+        block = 1024
+        analyzer = AudioAnalyzer(sample_rate=sr, tracking_mode="strum_lock", silence_reset_sec=0.5)
+        g_audio = _synthesize_chord([43, 47, 50, 55], duration_s=0.35, sr=sr)
+        soft_c = _synthesize_chord([48, 52, 55, 60], duration_s=0.35, sr=sr) * 0.25
+
+        t = 10.0
+        det = None
+        for i in range(0, len(g_audio) - block + 1, block):
+            det = analyzer.process_chunk(g_audio[i : i + block], timestamp=t)
+            t += block / sr
+        self.assertEqual(det.chord_name, "G")
+
+        # Sustained silence > 0.5s should clear the old locked chord.
+        silence = np.zeros(block, dtype=np.float32)
+        analyzer.process_chunk(silence, timestamp=t)
+        analyzer.process_chunk(silence, timestamp=t + 0.6)
+        t += 0.7
+
+        # Now a new chord locks cleanly as C instead of staying stuck on G.
+        for i in range(0, len(soft_c) - block + 1, block):
+            det = analyzer.process_chunk(soft_c[i : i + block], timestamp=t)
+            t += block / sr
+        self.assertEqual(det.chord_name, "C")
+
+    def test_feedback_guard_recovers_after_blanking_window_with_monotonic_clock(self) -> None:
+        sr = 44100
+        block = 1024
+        analyzer = AudioAnalyzer(sample_rate=sr, feedback_guard=True)
+        g_audio = _synthesize_chord([43, 47, 50, 55], duration_s=0.1, sr=sr)
+
+        # Simulate realistic monotonic clock values (e.g. 50000s uptime).
+        trigger_t = 50000.0
+        det_blocked = analyzer.process_chunk(
+            g_audio[:block],
+            timestamp=trigger_t + 0.05,
+            active_midi_notes={43, 67, 71, 74},
+            last_piano_trigger_time=trigger_t,
+        )
+        self.assertFalse(det_blocked.strum_detected)
+
+        # After 0.25s silence + new loud strum past blanking window, strum_detected fires again.
+        analyzer.process_chunk(np.zeros(block, dtype=np.float32), timestamp=trigger_t + 0.25)
+        analyzer.process_chunk(np.zeros(block, dtype=np.float32), timestamp=trigger_t + 0.45)
+        det_ok = analyzer.process_chunk(
+            g_audio[:block],
+            timestamp=trigger_t + 0.60,
+            active_midi_notes=set(),
+            last_piano_trigger_time=trigger_t,
+        )
+        self.assertTrue(det_ok.strum_detected)
+
 
 if __name__ == "__main__":
     unittest.main()

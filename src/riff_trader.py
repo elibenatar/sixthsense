@@ -136,7 +136,7 @@ class RiffTrader:
                     return "YOUR TURN (Listening for riff...)"
 
                 ev = self._response_queue[self._response_idx]
-                midi.all_notes_off()
+                midi.release_active_notes()
                 midi.play_notes(ev.notes, velocity=ev.velocity)
                 self.last_trigger_time = now
                 self._next_event_time = now + ev.duration

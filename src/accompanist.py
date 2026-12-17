@@ -101,6 +101,7 @@ class Accompanist:
         self._current_chord: str | None = None
         self._current_root: int | None = None
         self._current_quality: str | None = None
+        self._current_bass: int | None = None
         self._current_voicing: list[int] | None = None
         self._last_sound_time: float = time.monotonic()
         self._last_step_time: float = 0.0
@@ -115,6 +116,7 @@ class Accompanist:
         self._current_chord = None
         self._current_root = None
         self._current_quality = None
+        self._current_bass = None
         self._current_voicing = None
         self._staccato_off_time = None
         self._step_index = 0
@@ -138,7 +140,7 @@ class Accompanist:
 
         # Handle scheduled staccato releases (for reggae_skank, etc.).
         if self._staccato_off_time is not None and now >= self._staccato_off_time:
-            midi.all_notes_off()
+            midi.release_active_notes()
             self._staccato_off_time = None
 
         if detection.chord_name is None or detection.root is None or detection.quality is None:
@@ -155,7 +157,7 @@ class Accompanist:
             self._current_chord = detection.chord_name
             self._current_root = detection.root
             self._current_quality = detection.quality
-            _, self._current_voicing = build_voicing(
+            self._current_bass, self._current_voicing = build_voicing(
                 detection.root,
                 detection.quality,
                 prev_chord=self._current_voicing,
@@ -191,24 +193,26 @@ class Accompanist:
         if self._current_root is None or self._current_quality is None:
             return
 
-        bass_note, default_chord = build_voicing(
-            self._current_root,
-            self._current_quality,
-            prev_chord=self._current_voicing,
-            voice_leading=self.voice_leading,
-        )
-        chord_notes = self._current_voicing or default_chord
+        if self._current_bass is None or self._current_voicing is None:
+            self._current_bass, self._current_voicing = build_voicing(
+                self._current_root,
+                self._current_quality,
+                prev_chord=self._current_voicing,
+                voice_leading=self.voice_leading,
+            )
+        bass_note = self._current_bass
+        chord_notes = self._current_voicing
         self._staccato_off_time = None
 
         if self.style == "sustained":
             if is_new_chord:
-                midi.all_notes_off()
+                midi.release_active_notes()
                 midi.note_on(bass_note, velocity=75)
                 midi.play_notes(chord_notes, velocity=70)
             return
 
         if self.style == "ballad":
-            midi.all_notes_off()
+            midi.release_active_notes()
             if self._step_index % 4 == 0:
                 midi.note_on(bass_note, velocity=82)
                 midi.play_notes(chord_notes, velocity=72)
@@ -219,20 +223,20 @@ class Accompanist:
         if self.style == "arpeggio":
             pattern = [bass_note] + chord_notes + [chord_notes[0] + 12]
             note = pattern[self._step_index % len(pattern)]
-            midi.all_notes_off()
+            midi.release_active_notes()
             midi.note_on(note, velocity=76)
             return
 
         if self.style == "bass":
             fifth = bass_note + 7
             note = bass_note if self._step_index % 2 == 0 else fifth
-            midi.all_notes_off()
+            midi.release_active_notes()
             midi.note_on(note, velocity=85)
             return
 
         if self.style == "reggae_skank":
             # Off-beat crisp chord chop on odd eighth-notes, deep bass root on beat 1.
-            midi.all_notes_off()
+            midi.release_active_notes()
             if self._step_index % 2 == 1:
                 midi.play_notes(chord_notes, velocity=82)
                 self._staccato_off_time = now + min(0.14, beat_sec * 0.22)
@@ -243,7 +247,7 @@ class Accompanist:
 
         if self.style == "blues_shuffle":
             # Classic swung boogie: Root+5th -> Root+6th in left hand + occasional right-hand stab.
-            midi.all_notes_off()
+            midi.release_active_notes()
             step = self._step_index % 4
             if step in (0, 1):
                 midi.play_notes([bass_note, bass_note + 7], velocity=82 if step == 0 else 68)
@@ -259,7 +263,7 @@ class Accompanist:
             c1 = chord_notes[1] if len(chord_notes) > 1 else c0 + 4
             c2 = chord_notes[2] if len(chord_notes) > 2 else c0 + 7
             pattern = (c0, c2, c1, c2)
-            midi.all_notes_off()
+            midi.release_active_notes()
             if self._step_index % 4 == 0:
                 midi.note_on(bass_note, velocity=76)
             midi.note_on(pattern[self._step_index % 4], velocity=72)
@@ -267,7 +271,7 @@ class Accompanist:
 
         if self.style == "coldplay_pulse":
             # Driving steady eighth-note chord pulses with dynamic accents on 1 and 5.
-            midi.all_notes_off()
+            midi.release_active_notes()
             step = self._step_index % 8
             vel = 84 if step in (0, 4) else (68 if step % 2 == 0 else 60)
             if step in (0, 4):

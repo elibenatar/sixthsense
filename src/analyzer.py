@@ -80,6 +80,7 @@ class AudioAnalyzer:
         hold_sec: float = 0.13,
         strum_settle_sec: float = 0.045,
         hysteresis: float = 0.08,
+        silence_reset_sec: float = 1.2,
         feedback_guard: bool = False,
         include_sevenths: bool = False,
         tracking_mode: str = "strum_lock",
@@ -93,11 +94,13 @@ class AudioAnalyzer:
         self.hold_sec = hold_sec
         self.strum_settle_sec = strum_settle_sec
         self.hysteresis = hysteresis
+        self.silence_reset_sec = silence_reset_sec
         self.feedback_guard = feedback_guard
         self.include_sevenths = include_sevenths
         self.tracking_mode = tracking_mode
 
         self._buffer = np.zeros(window_size, dtype=np.float32)
+        self._windowed = np.zeros(window_size, dtype=np.float32)
         self._hann = np.hanning(window_size).astype(np.float32)
 
         self._freq_step = sample_rate / window_size
@@ -109,6 +112,7 @@ class AudioAnalyzer:
         self._prev_rms = 0.0
         self._last_time: float | None = None
         self._last_strum_time = -10.0
+        self._silence_since: float | None = None
         self._strum_times: deque[float] = deque(maxlen=12)
         self._elapsed_time = 0.0
 
@@ -124,6 +128,7 @@ class AudioAnalyzer:
         self._prev_rms = 0.0
         self._last_time = None
         self._last_strum_time = -10.0
+        self._silence_since = None
         self._strum_times.clear()
         self._elapsed_time = 0.0
         self._candidate_label = None
@@ -162,13 +167,14 @@ class AudioAnalyzer:
         else:
             now = timestamp
 
-        dt = 0.046 if self._last_time is None else max(0.005, min(0.12, now - self._last_time))
+        dt = (n / self.sample_rate) if self._last_time is None else max(0.005, min(0.12, now - self._last_time))
         self._last_time = now
 
+        # In-place ring shift (zero allocation).
         if n >= self.window_size:
             self._buffer[:] = chunk[-self.window_size :]
         else:
-            self._buffer = np.roll(self._buffer, -n)
+            self._buffer[:-n] = self._buffer[n:]
             self._buffer[-n:] = chunk
 
         # Compute RMS over the most recent ~21ms for fast strum onset response.
@@ -189,9 +195,20 @@ class AudioAnalyzer:
             self._strum_window_open = True
             # Clear stale chroma so the new strum rings cleanly after settle delay.
             self._chroma_smooth *= 0.25
-        self._prev_rms = 0.65 * self._prev_rms + 0.35 * rms
+
+        # Time-normalized RMS baseline so strum sensitivity is identical across frame/chunk rates.
+        rms_alpha = float(1.0 - np.exp(-dt / 0.12))
+        self._prev_rms = (1.0 - rms_alpha) * self._prev_rms + rms_alpha * rms
 
         if rms < self.noise_floor:
+            if self._silence_since is None:
+                self._silence_since = now
+            elif (now - self._silence_since) >= self.silence_reset_sec:
+                # Clear locked chord and stale audio buffer after sustained silence.
+                self._stable_chord = None
+                self._strum_window_open = False
+                self._buffer.fill(0.0)
+                self._chroma_smooth.fill(0.0)
             decay = float(np.exp(-dt / 0.08))
             self._chroma_smooth *= decay
             self._candidate_label = None
@@ -203,52 +220,56 @@ class AudioAnalyzer:
                 rms=rms,
                 strum_detected=False,
                 bpm=self._estimate_bpm(),
+                detected_midi=None,
             )
 
-        spectrum = np.abs(np.fft.rfft(self._buffer * self._hann))
+        self._silence_since = None
+
+        np.multiply(self._buffer, self._hann, out=self._windowed)
+        spectrum = np.abs(np.fft.rfft(self._windowed))
         mag_db = 20.0 * np.log10(np.maximum(spectrum, 1e-9))
 
+        # Vectorized local spectral peak picking with parabolic frequency interpolation.
         band_db = mag_db[self._min_bin : self._max_bin + 1]
         avg_db = float(np.mean(band_db))
         max_db = float(np.max(band_db))
         peak_threshold_db = max(avg_db + 6.0, max_db - 28.0)
 
-        # Local spectral peak picking with parabolic frequency interpolation.
+        left = mag_db[self._min_bin - 1 : self._max_bin]
+        right = mag_db[self._min_bin + 1 : self._max_bin + 2]
+        peak_mask = (band_db >= peak_threshold_db) & (band_db >= left) & (band_db >= right)
+        peak_rel = np.flatnonzero(peak_mask)
+
         chroma = np.zeros(12, dtype=np.float32)
         bass_pc = -1
-        bass_peak_db = -120.0
-        peaks: list[tuple[float, float]] = []
-
-        for idx in range(self._min_bin, self._max_bin + 1):
-            v = float(mag_db[idx])
-            if v < peak_threshold_db:
-                continue
-            left = float(mag_db[idx - 1])
-            right = float(mag_db[idx + 1])
-            if v >= left and v >= right:
-                denom = left - 2.0 * v + right
-                delta = 0.5 * (left - right) / denom if abs(denom) > 1e-6 else 0.0
-                delta = max(-0.5, min(0.5, delta))
-                freq = (idx + delta) * self._freq_step
-                peaks.append((freq, v))
-                midi = int(round(69.0 + 12.0 * np.log2(freq / 440.0)))
-                pc = midi % 12
-                weight = 10.0 ** ((v - peak_threshold_db) / 20.0)
-                chroma[pc] += weight
-
-                if idx <= self._bass_max_bin and v > bass_peak_db:
-                    bass_peak_db = v
-                    bass_pc = pc
-
-        # Monophonic fundamental pitch estimate for Trade Riffs:
-        # pick the lowest strong peak within 10 dB of the strongest peak (avoids harmonic jumps).
         detected_midi: int | None = None
-        if peaks:
-            strongest_db = max(p[1] for p in peaks)
-            strong_peaks = [p for p in peaks if p[1] >= strongest_db - 10.0 and 80.0 <= p[0] <= 1100.0]
-            if strong_peaks:
-                fund_freq = min(strong_peaks, key=lambda p: p[0])[0]
-                detected_midi = int(round(69.0 + 12.0 * np.log2(fund_freq / 440.0)))
+
+        if peak_rel.size > 0:
+            peak_idx = peak_rel + self._min_bin
+            v = mag_db[peak_idx]
+            l_val = mag_db[peak_idx - 1]
+            r_val = mag_db[peak_idx + 1]
+            denom = l_val - 2.0 * v + r_val
+            delta = np.where(np.abs(denom) > 1e-6, 0.5 * (l_val - r_val) / denom, 0.0)
+            delta = np.clip(delta, -0.5, 0.5)
+
+            freqs = (peak_idx + delta) * self._freq_step
+            midis = np.rint(69.0 + 12.0 * np.log2(freqs / 440.0)).astype(np.int32)
+            pcs = midis % 12
+            weights = np.power(10.0, (v - peak_threshold_db) / 20.0).astype(np.float32)
+            np.add.at(chroma, pcs, weights)
+
+            bass_sel = peak_idx <= self._bass_max_bin
+            if np.any(bass_sel):
+                bass_sub_idx = int(np.argmax(v[bass_sel]))
+                bass_pc = int(pcs[bass_sel][bass_sub_idx])
+
+            strongest_db = float(np.max(v))
+            fund_sel = (v >= strongest_db - 10.0) & (freqs >= 80.0) & (freqs <= 1100.0)
+            if np.any(fund_sel):
+                fund_freqs = freqs[fund_sel]
+                fund_midis = midis[fund_sel]
+                detected_midi = int(fund_midis[int(np.argmin(fund_freqs))])
 
         # Attenuate pitch classes currently sounding on the piano to prevent self-locking.
         if self.feedback_guard and active_midi_notes:
@@ -257,7 +278,6 @@ class AudioAnalyzer:
                 chroma[pc] *= 0.55
 
         # Time-normalized exponential smoothing (frame-rate independent).
-        # Individual-note mode uses a longer tau to accumulate arpeggiated notes cleanly.
         tau = 0.16 if self.tracking_mode == "individual" else 0.065
         alpha = float(1.0 - np.exp(-dt / tau))
         self._chroma_smooth = (1.0 - alpha) * self._chroma_smooth + alpha * chroma
@@ -347,9 +367,10 @@ class AudioAnalyzer:
         else:
             required_hold = 0.065 if since_strum < 0.30 else self.hold_sec
 
-        if (now - self._candidate_since) >= required_hold or self._stable_chord is None:
+        held_enough = (now - self._candidate_since) >= required_hold
+        if held_enough or self._stable_chord is None:
             self._stable_chord = (best_label, best_root, best_quality)
-            if self.tracking_mode == "strum_lock" and since_strum >= self.strum_settle_sec:
+            if held_enough and self.tracking_mode == "strum_lock" and since_strum >= self.strum_settle_sec:
                 self._strum_window_open = False
 
         chord_name, root, quality = self._stable_chord
