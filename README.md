@@ -32,7 +32,7 @@ flowchart LR
 * **Monophonic Pitch & Tempo Tracking:** Extracts fundamental pitch for Call-and-Response **Trade Riffs**, and estimates live BPM from recent strum intervals (`60–170 BPM`).
 
 ### 3. Accompaniment Engine, Trade Riffs & Looper (`src/accompanist.py`, `src/riff_trader.py`)
-Translates detected chords into **voice-led** piano inversions (choosing the closest chord shape around Middle C–E5 with warm bass in `G#2–G3`) across **8 styles**:
+Translates detected chords into **voice-led**, **humanized** piano inversions (with subtle chord micro-roll, top-voice emphasis, velocity variation, and smart syncopated **MIDI Sustain Pedal `CC 64`** that clears cleanly on every chord change) across **8 styles**:
 
 | Style | Behavior |
 | :--- | :--- |
@@ -109,12 +109,14 @@ python -m src.main --wav path\to\guitar.wav --dry-run
 | `--feedback-guard` | `False` | Enable open-speaker feedback guard (attack blanking + softened-on-strum self-note attenuation). |
 | `--sevenths` | `False` | Include dominant 7th chords (default: Major/Minor triads only). |
 | `--no-voice-leading` | `False` | Disable smooth chord inversion voice leading. |
+| `--no-humanize` | `False` | Disable chord micro-roll and velocity humanization. |
+| `--no-sustain` | `False` | Disable automatic MIDI Sustain Pedal (`CC 64`). |
 | `--dry-run` | `False` | Run without opening a physical MIDI output port. |
 | `--no-ui` | `False` | Print plain text updates instead of the Rich terminal dashboard. |
 
 ### Live Keyboard Shortcuts (While Running)
 Press single keys anytime in the terminal without restarting:
-`[M]` Mode · `[S]` Style · `[V]` Voice · `[C]` MIDI Channel · `[P]` MIDI Port · `[G]` Mic Gate · `[F]` Feedback Guard · `[L]` Voice Leading · `[7]` +7ths · `[K]` Lock Loop · `[R]` Reset · `[Q]` Quit
+`[M]` Mode · `[S]` Style · `[V]` Voice · `[C]` MIDI Channel · `[P]` MIDI Port · `[G]` Mic Gate · `[F]` Feedback Guard · `[L]` Voice Leading · `[H]` Humanize · `[U]` Sustain CC64 · `[7]` +7ths · `[K]` Lock Loop · `[R]` Reset · `[Q]` Quit
 
 ---
 
