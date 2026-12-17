@@ -72,11 +72,39 @@ export function buildVoicing(root, quality, prevChord = null, voiceLeading = tru
 
 export class WebOutput {
   constructor(audioCtx) {
-    this.audioCtx = audioCtx;
+    this._audioCtx = null;
+    this._synthBus = null;
     this.midiPort = null;
     this.channel = 0;
     this.activeNotes = new Set();
     this.synthVoices = new Map();
+    if (audioCtx) this.setAudioContext(audioCtx);
+  }
+
+  setAudioContext(audioCtx) {
+    this._audioCtx = audioCtx;
+    this._synthBus = null;
+    if (!audioCtx) return;
+
+    // Warm low-pass + limiter bus prevents clipping when 4-5 synth notes play together.
+    const filter = audioCtx.createBiquadFilter();
+    filter.type = "lowpass";
+    filter.frequency.value = 3200;
+
+    const comp = audioCtx.createDynamicsCompressor();
+    comp.threshold.value = -14;
+    comp.knee.value = 18;
+    comp.ratio.value = 6;
+    comp.attack.value = 0.005;
+    comp.release.value = 0.12;
+
+    const master = audioCtx.createGain();
+    master.gain.value = 0.85;
+
+    filter.connect(comp);
+    comp.connect(master);
+    master.connect(audioCtx.destination);
+    this._synthBus = filter;
   }
 
   setMidiPort(port) {
@@ -99,21 +127,26 @@ export class WebOutput {
       return;
     }
 
-    if (!this.audioCtx) return;
+    if (!this._audioCtx || !this._synthBus) return;
+    const now = this._audioCtx.currentTime;
     const freq = 440 * Math.pow(2, (note - 69) / 12);
-    const osc = this.audioCtx.createOscillator();
-    const gain = this.audioCtx.createGain();
+    const osc = this._audioCtx.createOscillator();
+    const gain = this._audioCtx.createGain();
     osc.type = "triangle";
-    osc.frequency.setValueAtTime(freq, this.audioCtx.currentTime);
+    osc.frequency.setValueAtTime(freq, now);
 
     const amp = (velocity / 127) * 0.14;
-    gain.gain.setValueAtTime(0.001, this.audioCtx.currentTime);
-    gain.gain.exponentialRampToValueAtTime(amp, this.audioCtx.currentTime + 0.02);
-    gain.gain.exponentialRampToValueAtTime(amp * 0.55, this.audioCtx.currentTime + 0.35);
+    gain.gain.setValueAtTime(0.001, now);
+    gain.gain.exponentialRampToValueAtTime(amp, now + 0.018);
+    gain.gain.exponentialRampToValueAtTime(amp * 0.55, now + 0.35);
 
     osc.connect(gain);
-    gain.connect(this.audioCtx.destination);
-    osc.start();
+    gain.connect(this._synthBus);
+    osc.onended = () => {
+      osc.disconnect();
+      gain.disconnect();
+    };
+    osc.start(now);
     this.synthVoices.set(note, { osc, gain });
   }
 
@@ -124,12 +157,16 @@ export class WebOutput {
       return;
     }
     const voice = this.synthVoices.get(note);
-    if (voice && this.audioCtx) {
-      const now = this.audioCtx.currentTime;
+    if (voice && this._audioCtx) {
+      const now = this._audioCtx.currentTime;
       voice.gain.gain.cancelScheduledValues(now);
       voice.gain.gain.setValueAtTime(Math.max(0.001, voice.gain.gain.value), now);
       voice.gain.gain.exponentialRampToValueAtTime(0.0001, now + 0.08);
-      voice.osc.stop(now + 0.09);
+      try {
+        voice.osc.stop(now + 0.09);
+      } catch {
+        // Already stopped
+      }
       this.synthVoices.delete(note);
     }
   }
@@ -138,8 +175,12 @@ export class WebOutput {
     for (const n of notes) this.noteOn(n, velocity);
   }
 
-  allNotesOff() {
+  releaseActiveNotes() {
     for (const n of [...this.activeNotes]) this.noteOff(n);
+  }
+
+  allNotesOff() {
+    this.releaseActiveNotes();
     if (this.midiPort) {
       this.midiPort.send([0xb0 | this.channel, 123, 0]);
     }
@@ -152,11 +193,12 @@ export class WebAccompanist {
     this.voiceLeading = voiceLeading;
     this.defaultBpm = 90;
     this.silenceTimeout = 1.4;
-    this.feedbackGuard = true;
+    this.feedbackGuard = false;
 
     this.currentChord = null;
     this.currentRoot = null;
     this.currentQuality = null;
+    this.currentBass = null;
     this.currentVoicing = null;
     this.lastSoundTime = 0;
     this.lastGuitarActivityTime = 0;
@@ -171,6 +213,7 @@ export class WebAccompanist {
     this.currentChord = null;
     this.currentRoot = null;
     this.currentQuality = null;
+    this.currentBass = null;
     this.currentVoicing = null;
     this.staccatoOffTime = null;
     this.stepIndex = 0;
@@ -188,7 +231,7 @@ export class WebAccompanist {
 
   update(detection, output, nowSec) {
     if (this.staccatoOffTime !== null && nowSec >= this.staccatoOffTime) {
-      output.allNotesOff();
+      output.releaseActiveNotes();
       this.staccatoOffTime = null;
     }
 
@@ -207,12 +250,13 @@ export class WebAccompanist {
       this.currentChord = detection.chordName;
       this.currentRoot = detection.root;
       this.currentQuality = detection.quality;
-      const { chord } = buildVoicing(
+      const { bass, chord } = buildVoicing(
         detection.root,
         detection.quality,
         this.currentVoicing,
         this.voiceLeading
       );
+      this.currentBass = bass;
       this.currentVoicing = chord;
       this.stepIndex = 0;
       this.triggerStep(output, true, nowSec, beatSec);
@@ -245,18 +289,23 @@ export class WebAccompanist {
 
   triggerStep(output, isNewChord, nowSec, beatSec) {
     if (this.currentRoot === null) return;
-    const { bass, chord: defaultChord } = buildVoicing(
-      this.currentRoot,
-      this.currentQuality,
-      this.currentVoicing,
-      this.voiceLeading
-    );
-    const chord = this.currentVoicing || defaultChord;
+    if (this.currentBass === null || !this.currentVoicing) {
+      const { bass, chord } = buildVoicing(
+        this.currentRoot,
+        this.currentQuality,
+        this.currentVoicing,
+        this.voiceLeading
+      );
+      this.currentBass = bass;
+      this.currentVoicing = chord;
+    }
+    const bass = this.currentBass;
+    const chord = this.currentVoicing;
     this.staccatoOffTime = null;
 
     if (this.style === "sustained") {
       if (isNewChord) {
-        output.allNotesOff();
+        output.releaseActiveNotes();
         output.noteOn(bass, 75);
         output.playNotes(chord, 70);
       }
@@ -264,7 +313,7 @@ export class WebAccompanist {
     }
 
     if (this.style === "ballad") {
-      output.allNotesOff();
+      output.releaseActiveNotes();
       if (this.stepIndex % 4 === 0) {
         output.noteOn(bass, 82);
         output.playNotes(chord, 72);
@@ -277,7 +326,7 @@ export class WebAccompanist {
     if (this.style === "arpeggio") {
       const pattern = [bass, ...chord, chord[0] + 12];
       const note = pattern[this.stepIndex % pattern.length];
-      output.allNotesOff();
+      output.releaseActiveNotes();
       output.noteOn(note, 76);
       return;
     }
@@ -285,13 +334,13 @@ export class WebAccompanist {
     if (this.style === "bass") {
       const fifth = bass + 7;
       const note = this.stepIndex % 2 === 0 ? bass : fifth;
-      output.allNotesOff();
+      output.releaseActiveNotes();
       output.noteOn(note, 85);
       return;
     }
 
     if (this.style === "reggae_skank") {
-      output.allNotesOff();
+      output.releaseActiveNotes();
       if (this.stepIndex % 2 === 1) {
         output.playNotes(chord, 82);
         this.staccatoOffTime = nowSec + Math.min(0.14, beatSec * 0.22);
@@ -303,7 +352,7 @@ export class WebAccompanist {
     }
 
     if (this.style === "blues_shuffle") {
-      output.allNotesOff();
+      output.releaseActiveNotes();
       const step = this.stepIndex % 4;
       if (step === 0 || step === 1) {
         output.playNotes([bass, bass + 7], step === 0 ? 82 : 68);
@@ -321,14 +370,14 @@ export class WebAccompanist {
       const c1 = chord[1] ?? c0 + 4;
       const c2 = chord[2] ?? c0 + 7;
       const pattern = [c0, c2, c1, c2];
-      output.allNotesOff();
+      output.releaseActiveNotes();
       if (this.stepIndex % 4 === 0) output.noteOn(bass, 76);
       output.noteOn(pattern[this.stepIndex % 4], 72);
       return;
     }
 
     if (this.style === "coldplay_pulse") {
-      output.allNotesOff();
+      output.releaseActiveNotes();
       const step = this.stepIndex % 8;
       const vel = step === 0 || step === 4 ? 84 : step % 2 === 0 ? 68 : 60;
       if (step === 0 || step === 4) output.noteOn(bass, 82);

@@ -4,6 +4,7 @@ import { WebChordLooper, WebRiffTrader } from "./riff_trader.js";
 
 const TRADE_MODES = new Set(["trade_mirror", "trade_harmony", "trade_answer"]);
 const CHORD_MODES = new Set(["strum_lock", "individual", "continuous"]);
+const TICK_INTERVAL_MS = 28; // ~35 Hz DSP & UI cadence (saves 3-4x CPU/battery on 120Hz phones)
 
 const toggleBtn = document.getElementById("toggleBtn");
 const audioSelect = document.getElementById("audioSelect");
@@ -85,15 +86,27 @@ let output = new WebOutput(null);
 let rafId = null;
 let running = false;
 
+// UI diff cache to avoid redundant DOM writes.
+let prevChordStr = "---";
+let prevBpmStr = "--- BPM";
+let prevConfPct = -1;
+let prevLevelPct = -1;
+let prevStrum = false;
+let prevNotesStr = "(silent)";
+let prevSessionStr = "";
+const prevActiveKeys = new Set();
+
 function syncSessionBarVisibility() {
   const mode = trackingModeSelect.value;
   const isSpecial = TRADE_MODES.has(mode) || mode === "teach_loop";
   sessionBar.classList.toggle("hidden", !isSpecial);
   lockLoopBtn.classList.toggle("hidden", mode !== "teach_loop");
   if (TRADE_MODES.has(mode)) {
-    sessionText.textContent = "YOUR TURN — Play a short riff, then pause to let piano answer!";
+    prevSessionStr = "YOUR TURN — Play a short riff, then pause to let piano answer!";
+    sessionText.textContent = prevSessionStr;
   } else if (mode === "teach_loop") {
-    sessionText.textContent = "TEACHING (0/4): Play 4 chords, or click Lock Loop Now";
+    prevSessionStr = "TEACHING (0/4): Play 4 chords, or click Lock Loop Now";
+    sessionText.textContent = prevSessionStr;
   }
 }
 
@@ -163,8 +176,19 @@ function applyMidiSelection() {
 }
 
 function updateKeyboardVisuals(activeNotes) {
-  for (const [midi, el] of keyElements.entries()) {
-    el.classList.toggle("active", activeNotes.has(midi));
+  for (const midi of prevActiveKeys) {
+    if (!activeNotes.has(midi)) {
+      const el = keyElements.get(midi);
+      if (el) el.classList.remove("active");
+      prevActiveKeys.delete(midi);
+    }
+  }
+  for (const midi of activeNotes) {
+    if (!prevActiveKeys.has(midi)) {
+      const el = keyElements.get(midi);
+      if (el) el.classList.add("active");
+      prevActiveKeys.add(midi);
+    }
   }
 }
 
@@ -185,7 +209,7 @@ async function start() {
   if (audioCtx.state === "suspended") {
     await audioCtx.resume();
   }
-  output.audioCtx = audioCtx;
+  output.setAudioContext(audioCtx);
   applyMidiSelection();
 
   const source = audioCtx.createMediaStreamSource(mediaStream);
@@ -209,52 +233,115 @@ async function start() {
 
   const timeBuf = new Float32Array(analyserNode.fftSize);
   const freqDbBuf = new Float32Array(analyserNode.frequencyBinCount);
+  const zeroChroma = new Float32Array(12);
 
   running = true;
   toggleBtn.textContent = "Stop Listening";
   toggleBtn.classList.add("active");
   statusText.textContent = `Listening (${audioCtx.sampleRate} Hz, raw mic)...`;
 
-  const tick = () => {
+  let lastTickMs = 0;
+
+  const tick = (nowMs) => {
     if (!running) return;
-    analyserNode.getFloatTimeDomainData(timeBuf);
-    analyserNode.getFloatFrequencyData(freqDbBuf);
+    rafId = requestAnimationFrame(tick);
 
-    const nowSec = performance.now() / 1000;
+    if (nowMs - lastTickMs < TICK_INTERVAL_MS) return;
+    lastTickMs = nowMs;
+
+    const nowSec = nowMs / 1000;
     const mode = trackingModeSelect.value;
-    const lastTrig = TRADE_MODES.has(mode) ? trader.lastTriggerTime : accompanist.lastTriggerTime;
-    const det = analyzer.processFrame(timeBuf, freqDbBuf, nowSec, output.activeNotes, lastTrig);
 
-    if (TRADE_MODES.has(mode)) {
-      trader.mode = mode;
-      sessionText.textContent = trader.update(det, output, nowSec);
-      chordDisplay.textContent = det.detectedMidi !== null ? midiToNoteName(det.detectedMidi) : "---";
-    } else if (mode === "teach_loop") {
-      sessionText.textContent = looper.update(det, accompanist, output, nowSec);
-      chordDisplay.textContent = det.chordName || "---";
+    let det;
+    if (TRADE_MODES.has(mode) && trader.phase === "responding") {
+      // Skip FFT while piano is answering to save mobile CPU/battery and prevent bleed.
+      det = {
+        chordName: null,
+        root: null,
+        quality: null,
+        confidence: 0,
+        rms: 0,
+        strumDetected: false,
+        bpm: null,
+        chroma: zeroChroma,
+        detectedMidi: null,
+      };
+      const s = trader.update(det, output, nowSec);
+      if (s !== prevSessionStr) {
+        sessionText.textContent = s;
+        prevSessionStr = s;
+      }
     } else {
-      accompanist.update(det, output, nowSec);
-      chordDisplay.textContent = det.chordName || "---";
+      analyserNode.getFloatTimeDomainData(timeBuf);
+      analyserNode.getFloatFrequencyData(freqDbBuf);
+      const lastTrig = TRADE_MODES.has(mode) ? trader.lastTriggerTime : accompanist.lastTriggerTime;
+      det = analyzer.processFrame(timeBuf, freqDbBuf, nowSec, output.activeNotes, lastTrig);
+
+      if (TRADE_MODES.has(mode)) {
+        trader.mode = mode;
+        const s = trader.update(det, output, nowSec);
+        if (s !== prevSessionStr) {
+          sessionText.textContent = s;
+          prevSessionStr = s;
+        }
+      } else if (mode === "teach_loop") {
+        const s = looper.update(det, accompanist, output, nowSec);
+        if (s !== prevSessionStr) {
+          sessionText.textContent = s;
+          prevSessionStr = s;
+        }
+      } else {
+        accompanist.update(det, output, nowSec);
+      }
     }
 
-    strumBadge.classList.toggle("hidden", !det.strumDetected);
+    const chordStr = TRADE_MODES.has(mode)
+      ? det.detectedMidi !== null
+        ? midiToNoteName(det.detectedMidi)
+        : "---"
+      : det.chordName || "---";
+    if (chordStr !== prevChordStr) {
+      chordDisplay.textContent = chordStr;
+      prevChordStr = chordStr;
+    }
+
+    if (det.strumDetected !== prevStrum) {
+      strumBadge.classList.toggle("hidden", !det.strumDetected);
+      prevStrum = det.strumDetected;
+    }
+
     const confPct = Math.round(det.confidence * 100);
-    confText.textContent = `${confPct}%`;
-    confBar.style.width = `${confPct}%`;
-    bpmDisplay.textContent = det.bpm ? `${det.bpm.toFixed(1)} BPM` : "--- BPM";
-    levelBar.style.width = `${Math.min(100, Math.round((det.rms / 0.12) * 100))}%`;
+    if (confPct !== prevConfPct) {
+      confText.textContent = `${confPct}%`;
+      confBar.style.width = `${confPct}%`;
+      prevConfPct = confPct;
+    }
+
+    const bpmStr = det.bpm ? `${det.bpm.toFixed(1)} BPM` : "--- BPM";
+    if (bpmStr !== prevBpmStr) {
+      bpmDisplay.textContent = bpmStr;
+      prevBpmStr = bpmStr;
+    }
+
+    const levelPct = Math.min(100, Math.round((det.rms / 0.12) * 100));
+    if (levelPct !== prevLevelPct) {
+      levelBar.style.width = `${levelPct}%`;
+      prevLevelPct = levelPct;
+    }
 
     for (let i = 0; i < 12; i++) {
       chromaBars[i].style.height = `${Math.round(det.chroma[i] * 100)}%`;
     }
 
     const active = output.activeNotes;
-    notesDisplay.textContent = active.size
+    const notesStr = active.size
       ? [...active].sort((a, b) => a - b).map(midiToNoteName).join(", ")
       : "(silent)";
+    if (notesStr !== prevNotesStr) {
+      notesDisplay.textContent = notesStr;
+      prevNotesStr = notesStr;
+    }
     updateKeyboardVisuals(active);
-
-    rafId = requestAnimationFrame(tick);
   };
   rafId = requestAnimationFrame(tick);
 }
@@ -272,12 +359,19 @@ function stop() {
   if (audioCtx) {
     audioCtx.close();
     audioCtx = null;
-    output.audioCtx = null;
+    output.setAudioContext(null);
   }
   toggleBtn.textContent = "Start Listening";
   toggleBtn.classList.remove("active");
+  prevChordStr = "---";
+  prevNotesStr = "(silent)";
+  prevConfPct = -1;
+  prevLevelPct = -1;
   chordDisplay.textContent = "---";
   notesDisplay.textContent = "(silent)";
+  confText.textContent = "0%";
+  confBar.style.width = "0%";
+  levelBar.style.width = "0%";
   statusText.textContent = "Stopped.";
 }
 
@@ -330,7 +424,8 @@ feedbackGuardToggle.addEventListener("change", () => {
 });
 lockLoopBtn.addEventListener("click", () => {
   if (looper.lockNow(performance.now() / 1000)) {
-    sessionText.textContent = "LOOP LOCKED — Solo freely!";
+    prevSessionStr = "LOOP LOCKED — Solo freely!";
+    sessionText.textContent = prevSessionStr;
   }
 });
 resetSessionBtn.addEventListener("click", () => {

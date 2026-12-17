@@ -100,7 +100,7 @@ export class WebRiffTrader {
           return "YOUR TURN — Play a riff, then pause!";
         }
         const ev = this.responseQueue[this.responseIdx];
-        output.allNotesOff();
+        output.releaseActiveNotes();
         output.playNotes(ev.notes, ev.velocity);
         this.lastTriggerTime = nowSec;
         this.nextEventTime = nowSec + ev.duration;
