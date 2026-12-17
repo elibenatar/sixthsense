@@ -142,6 +142,7 @@ export class WebAudioAnalyzer {
         strumDetected: false,
         bpm: this.estimateBpm(),
         chroma: new Float32Array(12),
+        detectedMidi: null,
       };
     }
 
@@ -164,6 +165,7 @@ export class WebAudioAnalyzer {
     const chroma = new Float32Array(12);
     let bassPc = -1;
     let bassPeakDb = -120;
+    const peaks = [];
 
     for (let i = this.minBin; i <= this.maxBin; i++) {
       const v = freqDb[i];
@@ -175,6 +177,7 @@ export class WebAudioAnalyzer {
         const delta = Math.abs(denom) > 1e-6 ? (0.5 * (left - right)) / denom : 0;
         const clampedDelta = Math.max(-0.5, Math.min(0.5, delta));
         const freq = (i + clampedDelta) * this.freqStep;
+        peaks.push({ freq, db: v });
         const midi = Math.round(69 + 12 * Math.log2(freq / 440));
         const pc = ((midi % 12) + 12) % 12;
 
@@ -185,6 +188,22 @@ export class WebAudioAnalyzer {
           bassPeakDb = v;
           bassPc = pc;
         }
+      }
+    }
+
+    // Monophonic fundamental pitch estimate for Trade Riffs.
+    let detectedMidi = null;
+    if (peaks.length > 0) {
+      let strongestDb = -120;
+      for (const p of peaks) if (p.db > strongestDb) strongestDb = p.db;
+      let lowestFund = Infinity;
+      for (const p of peaks) {
+        if (p.db >= strongestDb - 10 && p.freq >= 80 && p.freq <= 1100 && p.freq < lowestFund) {
+          lowestFund = p.freq;
+        }
+      }
+      if (Number.isFinite(lowestFund)) {
+        detectedMidi = Math.round(69 + 12 * Math.log2(lowestFund / 440));
       }
     }
 
@@ -226,6 +245,7 @@ export class WebAudioAnalyzer {
         strumDetected,
         bpm: this.estimateBpm(),
         chroma: displayChroma,
+        detectedMidi,
       };
     }
 
@@ -267,6 +287,7 @@ export class WebAudioAnalyzer {
         strumDetected,
         bpm: this.estimateBpm(),
         chroma: displayChroma,
+        detectedMidi,
       };
     }
 
@@ -283,6 +304,7 @@ export class WebAudioAnalyzer {
           strumDetected,
           bpm: this.estimateBpm(),
           chroma: displayChroma,
+          detectedMidi,
         };
       }
     }
@@ -318,6 +340,7 @@ export class WebAudioAnalyzer {
       strumDetected,
       bpm: this.estimateBpm(),
       chroma: displayChroma,
+      detectedMidi,
     };
   }
 }

@@ -11,7 +11,7 @@
     <header class="header">
       <div>
         <h1>SixthSense <span class="badge">Web</span></h1>
-        <p class="subtitle">Real-time guitar-to-piano accompaniment in your browser (Web Audio + Web MIDI)</p>
+        <p class="subtitle">Real-time guitar-to-piano accompaniment, Trade Riffs &amp; Looper (Web Audio + Web MIDI)</p>
       </div>
       <button id="toggleBtn" class="btn-primary">Start Listening</button>
     </header>
@@ -32,12 +32,35 @@
       </label>
 
       <label class="field">
-        <span>Style</span>
+        <span>Jam / Tracking Mode</span>
+        <select id="trackingModeSelect">
+          <optgroup label="Chord Accompaniment">
+            <option value="strum_lock" selected>Strum-Lock (Lock Between Strums)</option>
+            <option value="individual">Individual Notes (Block Strums)</option>
+            <option value="continuous">Continuous Chords (Auto)</option>
+          </optgroup>
+          <optgroup label="Call &amp; Response (Trade Riffs)">
+            <option value="trade_mirror">Trade Riffs: Mirror Echo</option>
+            <option value="trade_harmony">Trade Riffs: Harmony (+3rd)</option>
+            <option value="trade_answer">Trade Riffs: Pentatonic Answer</option>
+          </optgroup>
+          <optgroup label="Looper">
+            <option value="teach_loop">Teach &amp; Solo (4-Chord Looper)</option>
+          </optgroup>
+        </select>
+      </label>
+
+      <label class="field">
+        <span>Piano Style</span>
         <select id="styleSelect">
           <option value="ballad" selected>Ballad</option>
-          <option value="sustained">Sustained</option>
-          <option value="arpeggio">Arpeggio</option>
-          <option value="bass">Bass</option>
+          <option value="sustained">Sustained (Pad / Organ)</option>
+          <option value="arpeggio">Arpeggio (Rolling)</option>
+          <option value="bass">Bass (Root–5th)</option>
+          <option value="reggae_skank">Reggae Skank (Off-Beat)</option>
+          <option value="blues_shuffle">Blues Shuffle (Boogie)</option>
+          <option value="alberti">Alberti / Pop Roll</option>
+          <option value="coldplay_pulse">Coldplay Pulse (8ths)</option>
         </select>
       </label>
 
@@ -54,20 +77,6 @@
       </label>
 
       <label class="field">
-        <span>Mic Gate / Sensitivity (<span id="gateVal">0.004</span>)</span>
-        <input id="gateSlider" type="range" min="0.001" max="0.025" step="0.001" value="0.004" />
-      </label>
-
-      <label class="field">
-        <span>Tracking Mode</span>
-        <select id="trackingModeSelect">
-          <option value="strum_lock" selected>Strum-Lock (Lock Between Strums)</option>
-          <option value="individual">Individual Notes (Block Strums)</option>
-          <option value="continuous">Continuous (Auto)</option>
-        </select>
-      </label>
-
-      <label class="field">
         <span>Chord Set</span>
         <select id="chordSetSelect">
           <option value="basic" selected>Basic (Major / Minor)</option>
@@ -75,18 +84,39 @@
         </select>
       </label>
 
+      <label class="field">
+        <span>Mic Gate / Sensitivity (<span id="gateVal">0.004</span>)</span>
+        <input id="gateSlider" type="range" min="0.001" max="0.025" step="0.001" value="0.004" />
+      </label>
+
+      <label class="field toggle-field">
+        <span>Voice Leading (Smooth Inversions)</span>
+        <span class="toggle-row">
+          <input id="voiceLeadingToggle" type="checkbox" checked />
+          <span id="voiceLeadingLabel">On (closest chord shapes)</span>
+        </span>
+      </label>
+
       <label class="field toggle-field">
         <span>Open-Speaker Feedback Guard</span>
         <span class="toggle-row">
-          <input id="feedbackGuardToggle" type="checkbox" checked />
-          <span id="feedbackGuardLabel">On (recommended for speakers)</span>
+          <input id="feedbackGuardToggle" type="checkbox" />
+          <span id="feedbackGuardLabel">Off (recommended for headphones)</span>
         </span>
       </label>
     </section>
 
+    <section id="sessionBar" class="session-bar hidden">
+      <span id="sessionText" class="session-text">Ready</span>
+      <div class="session-actions">
+        <button id="lockLoopBtn" class="btn-secondary hidden">Lock Loop Now</button>
+        <button id="resetSessionBtn" class="btn-secondary">Reset</button>
+      </div>
+    </section>
+
     <section class="readout-grid">
       <div class="card chord-card">
-        <div class="card-label">Detected Chord</div>
+        <div class="card-label">Detected Chord / Note</div>
         <div class="chord-row">
           <span id="chordDisplay" class="chord-value">---</span>
           <span id="strumBadge" class="strum-badge hidden">STRUM</span>
@@ -110,12 +140,12 @@
     </section>
 
     <section class="card piano-card">
-      <div class="card-label">Live Piano Keys (G2 – E5)</div>
+      <div class="card-label">Live Piano Keys (G2 – G5)</div>
       <div id="pianoKeyboard" class="piano"></div>
     </section>
 
     <footer class="footer">
-      <span id="statusText">Ready. Tip: Use headphones on mobile/laptop so the mic only hears your guitar!</span>
+      <span id="statusText">Ready. Tip: Turn Feedback Guard ON only if using open speakers without headphones.</span>
       <a href="https://github.com/elibenatar/sixthsense" target="_blank" rel="noopener">GitHub Repo</a>
     </footer>
   </main>

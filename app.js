@@ -1,5 +1,9 @@
 import { NOTE_NAMES, WebAudioAnalyzer } from "./analyzer.js";
 import { WebAccompanist, WebOutput, midiToNoteName } from "./accompanist.js";
+import { WebChordLooper, WebRiffTrader } from "./riff_trader.js";
+
+const TRADE_MODES = new Set(["trade_mirror", "trade_harmony", "trade_answer"]);
+const CHORD_MODES = new Set(["strum_lock", "individual", "continuous"]);
 
 const toggleBtn = document.getElementById("toggleBtn");
 const audioSelect = document.getElementById("audioSelect");
@@ -10,8 +14,14 @@ const gateSlider = document.getElementById("gateSlider");
 const gateVal = document.getElementById("gateVal");
 const trackingModeSelect = document.getElementById("trackingModeSelect");
 const chordSetSelect = document.getElementById("chordSetSelect");
+const voiceLeadingToggle = document.getElementById("voiceLeadingToggle");
+const voiceLeadingLabel = document.getElementById("voiceLeadingLabel");
 const feedbackGuardToggle = document.getElementById("feedbackGuardToggle");
 const feedbackGuardLabel = document.getElementById("feedbackGuardLabel");
+const sessionBar = document.getElementById("sessionBar");
+const sessionText = document.getElementById("sessionText");
+const lockLoopBtn = document.getElementById("lockLoopBtn");
+const resetSessionBtn = document.getElementById("resetSessionBtn");
 const chordDisplay = document.getElementById("chordDisplay");
 const strumBadge = document.getElementById("strumBadge");
 const confText = document.getElementById("confText");
@@ -28,7 +38,7 @@ const keyElements = new Map();
 const chromaBars = [];
 
 function buildKeyboard() {
-  for (let midi = 43; midi <= 76; midi++) {
+  for (let midi = 43; midi <= 79; midi++) {
     const pc = midi % 12;
     const isBlack = BLACK_PCS.has(pc);
     const el = document.createElement("div");
@@ -68,10 +78,26 @@ let audioCtx = null;
 let mediaStream = null;
 let analyserNode = null;
 let analyzer = null;
-let accompanist = new WebAccompanist(styleSelect.value);
+let accompanist = new WebAccompanist(styleSelect.value, voiceLeadingToggle.checked);
+let trader = new WebRiffTrader("trade_mirror");
+let looper = new WebChordLooper(4, 4);
 let output = new WebOutput(null);
 let rafId = null;
 let running = false;
+
+function syncSessionBarVisibility() {
+  const mode = trackingModeSelect.value;
+  const isSpecial = TRADE_MODES.has(mode) || mode === "teach_loop";
+  sessionBar.classList.toggle("hidden", !isSpecial);
+  lockLoopBtn.classList.toggle("hidden", mode !== "teach_loop");
+  if (TRADE_MODES.has(mode)) {
+    sessionText.textContent = "YOUR TURN — Play a short riff, then pause to let piano answer!";
+  } else if (mode === "teach_loop") {
+    sessionText.textContent = "TEACHING (0/4): Play 4 chords, or click Lock Loop Now";
+  }
+}
+
+syncSessionBarVisibility();
 
 async function initMidiAndAudioDevices() {
   if (navigator.requestMIDIAccess) {
@@ -143,7 +169,6 @@ function updateKeyboardVisuals(activeNotes) {
 }
 
 async function start() {
-  // Disable voice processing (crucial on Android/Pixel so guitar isn't filtered out or delayed!).
   const audioConstraints = {
     echoCancellation: false,
     noiseSuppression: false,
@@ -173,9 +198,14 @@ async function start() {
   analyzer.noiseFloor = Number(gateSlider.value);
   analyzer.feedbackGuard = feedbackGuardToggle.checked;
   analyzer.includeSevenths = chordSetSelect.value === "extended";
-  analyzer.trackingMode = trackingModeSelect.value;
-  accompanist = new WebAccompanist(styleSelect.value);
+  analyzer.trackingMode = CHORD_MODES.has(trackingModeSelect.value)
+    ? trackingModeSelect.value
+    : "strum_lock";
+
+  accompanist = new WebAccompanist(styleSelect.value, voiceLeadingToggle.checked);
   accompanist.feedbackGuard = feedbackGuardToggle.checked;
+  trader = new WebRiffTrader(TRADE_MODES.has(trackingModeSelect.value) ? trackingModeSelect.value : "trade_mirror");
+  looper = new WebChordLooper(4, 4);
 
   const timeBuf = new Float32Array(analyserNode.fftSize);
   const freqDbBuf = new Float32Array(analyserNode.frequencyBinCount);
@@ -183,7 +213,7 @@ async function start() {
   running = true;
   toggleBtn.textContent = "Stop Listening";
   toggleBtn.classList.add("active");
-  statusText.textContent = `Listening (${audioCtx.sampleRate} Hz, raw mic)... strum a chord!`;
+  statusText.textContent = `Listening (${audioCtx.sampleRate} Hz, raw mic)...`;
 
   const tick = () => {
     if (!running) return;
@@ -191,16 +221,22 @@ async function start() {
     analyserNode.getFloatFrequencyData(freqDbBuf);
 
     const nowSec = performance.now() / 1000;
-    const det = analyzer.processFrame(
-      timeBuf,
-      freqDbBuf,
-      nowSec,
-      output.activeNotes,
-      accompanist.lastTriggerTime
-    );
-    accompanist.update(det, output, nowSec);
+    const mode = trackingModeSelect.value;
+    const lastTrig = TRADE_MODES.has(mode) ? trader.lastTriggerTime : accompanist.lastTriggerTime;
+    const det = analyzer.processFrame(timeBuf, freqDbBuf, nowSec, output.activeNotes, lastTrig);
 
-    chordDisplay.textContent = det.chordName || "---";
+    if (TRADE_MODES.has(mode)) {
+      trader.mode = mode;
+      sessionText.textContent = trader.update(det, output, nowSec);
+      chordDisplay.textContent = det.detectedMidi !== null ? midiToNoteName(det.detectedMidi) : "---";
+    } else if (mode === "teach_loop") {
+      sessionText.textContent = looper.update(det, accompanist, output, nowSec);
+      chordDisplay.textContent = det.chordName || "---";
+    } else {
+      accompanist.update(det, output, nowSec);
+      chordDisplay.textContent = det.chordName || "---";
+    }
+
     strumBadge.classList.toggle("hidden", !det.strumDetected);
     const confPct = Math.round(det.confidence * 100);
     confText.textContent = `${confPct}%`;
@@ -270,13 +306,37 @@ chordSetSelect.addEventListener("change", () => {
   if (analyzer) analyzer.includeSevenths = chordSetSelect.value === "extended";
 });
 trackingModeSelect.addEventListener("change", () => {
-  if (analyzer) analyzer.trackingMode = trackingModeSelect.value;
+  const mode = trackingModeSelect.value;
+  output.allNotesOff();
+  accompanist.reset(output);
+  trader.reset(output);
+  looper.reset(accompanist, output);
+  if (analyzer) {
+    analyzer.trackingMode = CHORD_MODES.has(mode) ? mode : "strum_lock";
+  }
+  if (TRADE_MODES.has(mode)) trader.mode = mode;
+  syncSessionBarVisibility();
+});
+voiceLeadingToggle.addEventListener("change", () => {
+  const on = voiceLeadingToggle.checked;
+  voiceLeadingLabel.textContent = on ? "On (closest chord shapes)" : "Off (root position)";
+  accompanist.voiceLeading = on;
 });
 feedbackGuardToggle.addEventListener("change", () => {
   const on = feedbackGuardToggle.checked;
-  feedbackGuardLabel.textContent = on ? "On (recommended for speakers)" : "Off (use with headphones / interface)";
+  feedbackGuardLabel.textContent = on ? "On (open speakers)" : "Off (recommended for headphones)";
   if (analyzer) analyzer.feedbackGuard = on;
   accompanist.feedbackGuard = on;
+});
+lockLoopBtn.addEventListener("click", () => {
+  if (looper.lockNow(performance.now() / 1000)) {
+    sessionText.textContent = "LOOP LOCKED — Solo freely!";
+  }
+});
+resetSessionBtn.addEventListener("click", () => {
+  trader.reset(output);
+  looper.reset(accompanist, output);
+  syncSessionBarVisibility();
 });
 
 initMidiAndAudioDevices();

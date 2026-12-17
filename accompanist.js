@@ -2,16 +2,72 @@ import { NOTE_NAMES } from "./analyzer.js";
 
 export function midiToNoteName(midi) {
   const octave = Math.floor(midi / 12) - 1;
-  return `${NOTE_NAMES[midi % 12]}${octave}`;
+  return `${NOTE_NAMES[((midi % 12) + 12) % 12]}${octave}`;
 }
 
-export function buildVoicing(root, quality) {
+function chordIntervals(quality) {
+  if (quality === "min") return [0, 3, 7];
+  if (quality === "7") return [0, 4, 7, 10];
+  return [0, 4, 7];
+}
+
+function candidateInversions(root, quality) {
+  const intervals = chordIntervals(quality);
+  const base = intervals.map((iv) => 60 + root + iv);
+  const candidates = [];
+
+  for (const octShift of [-12, 0, 12]) {
+    const shifted = base.map((n) => n + octShift);
+    for (let inv = 0; inv < shifted.length; inv++) {
+      const voicing = [...shifted];
+      for (let k = 0; k < inv; k++) voicing[k] += 12;
+      voicing.sort((a, b) => a - b);
+      if (voicing[0] >= 55 && voicing[voicing.length - 1] <= 79) {
+        candidates.push(voicing);
+      }
+    }
+  }
+  if (candidates.length === 0) {
+    candidates.push(base.map((n) => (n > 79 ? n - 12 : n)));
+  }
+  return candidates;
+}
+
+export function buildVoicing(root, quality, prevChord = null, voiceLeading = true) {
   let bass = 48 + root;
   if (bass > 55) bass -= 12;
 
-  const intervals = quality === "min" ? [0, 3, 7] : quality === "7" ? [0, 4, 7, 10] : [0, 4, 7];
-  const chord = intervals.map((i) => 60 + root + i);
-  return { bass, chord };
+  if (!voiceLeading || !prevChord || prevChord.length === 0) {
+    const intervals = chordIntervals(quality);
+    const chord = intervals.map((i) => 60 + root + i);
+    return { bass, chord };
+  }
+
+  const candidates = candidateInversions(root, quality);
+  let best = candidates[0];
+  let bestCost = Infinity;
+
+  for (const voicing of candidates) {
+    let move = 0;
+    for (const n of voicing) {
+      let minD = Infinity;
+      for (const p of prevChord) minD = Math.min(minD, Math.abs(n - p));
+      move += minD;
+    }
+    for (const p of prevChord) {
+      let minD = Infinity;
+      for (const n of voicing) minD = Math.min(minD, Math.abs(p - n));
+      move += minD;
+    }
+    const center = voicing.reduce((a, b) => a + b, 0) / voicing.length;
+    const cost = move + 0.15 * Math.abs(center - 65);
+    if (cost < bestCost) {
+      bestCost = cost;
+      best = voicing;
+    }
+  }
+
+  return { bass, chord: best };
 }
 
 export class WebOutput {
@@ -91,39 +147,75 @@ export class WebOutput {
 }
 
 export class WebAccompanist {
-  constructor(style = "ballad") {
+  constructor(style = "ballad", voiceLeading = true) {
     this.style = style;
+    this.voiceLeading = voiceLeading;
     this.defaultBpm = 90;
     this.silenceTimeout = 1.4;
     this.feedbackGuard = true;
+
     this.currentChord = null;
     this.currentRoot = null;
     this.currentQuality = null;
+    this.currentVoicing = null;
     this.lastSoundTime = 0;
     this.lastGuitarActivityTime = 0;
     this.lastStepTime = 0;
     this.lastTriggerTime = -10;
+    this.staccatoOffTime = null;
     this.stepIndex = 0;
   }
 
+  reset(output = null) {
+    if (output) output.allNotesOff();
+    this.currentChord = null;
+    this.currentRoot = null;
+    this.currentQuality = null;
+    this.currentVoicing = null;
+    this.staccatoOffTime = null;
+    this.stepIndex = 0;
+  }
+
+  subdivisionSec(beatSec) {
+    if (["arpeggio", "reggae_skank", "alberti", "coldplay_pulse"].includes(this.style)) {
+      return beatSec / 2;
+    }
+    if (this.style === "blues_shuffle") {
+      return beatSec * (this.stepIndex % 2 === 0 ? 0.6 : 0.4);
+    }
+    return beatSec;
+  }
+
   update(detection, output, nowSec) {
+    if (this.staccatoOffTime !== null && nowSec >= this.staccatoOffTime) {
+      output.allNotesOff();
+      this.staccatoOffTime = null;
+    }
+
     if (!detection.chordName || detection.root === null) {
       if (this.currentChord && nowSec - this.lastSoundTime > this.silenceTimeout) {
-        output.allNotesOff();
-        this.currentChord = null;
-        this.currentRoot = null;
-        this.currentQuality = null;
+        this.reset(output);
       }
       return;
     }
 
     this.lastSoundTime = nowSec;
+    const bpm = detection.bpm || this.defaultBpm;
+    const beatSec = 60 / bpm;
+
     if (detection.chordName !== this.currentChord) {
       this.currentChord = detection.chordName;
       this.currentRoot = detection.root;
       this.currentQuality = detection.quality;
+      const { chord } = buildVoicing(
+        detection.root,
+        detection.quality,
+        this.currentVoicing,
+        this.voiceLeading
+      );
+      this.currentVoicing = chord;
       this.stepIndex = 0;
-      this.triggerStep(output, true);
+      this.triggerStep(output, true, nowSec, beatSec);
       this.lastStepTime = nowSec;
       this.lastTriggerTime = nowSec;
       this.lastGuitarActivityTime = nowSec;
@@ -133,34 +225,34 @@ export class WebAccompanist {
     if (detection.strumDetected) {
       this.lastGuitarActivityTime = nowSec;
     } else if (this.feedbackGuard && nowSec - this.lastGuitarActivityTime > 2.4) {
-      // Prevent open-speaker sustain from keeping itself alive forever after guitar stops.
-      output.allNotesOff();
-      this.currentChord = null;
-      this.currentRoot = null;
-      this.currentQuality = null;
+      this.reset(output);
       return;
     }
 
-    const bpm = detection.bpm || this.defaultBpm;
-    const beatSec = 60 / bpm;
-    const sub = this.style === "arpeggio" ? beatSec / 2 : beatSec;
-
+    const sub = this.subdivisionSec(beatSec);
     if (detection.strumDetected && (this.style === "sustained" || this.style === "ballad")) {
-      this.triggerStep(output, false);
+      this.stepIndex += 1;
+      this.triggerStep(output, false, nowSec, beatSec);
       this.lastStepTime = nowSec;
       this.lastTriggerTime = nowSec;
-      this.stepIndex += 1;
     } else if (this.style !== "sustained" && nowSec - this.lastStepTime >= sub) {
-      this.triggerStep(output, false);
+      this.stepIndex += 1;
+      this.triggerStep(output, false, nowSec, beatSec);
       this.lastStepTime = nowSec;
       this.lastTriggerTime = nowSec;
-      this.stepIndex += 1;
     }
   }
 
-  triggerStep(output, isNewChord) {
+  triggerStep(output, isNewChord, nowSec, beatSec) {
     if (this.currentRoot === null) return;
-    const { bass, chord } = buildVoicing(this.currentRoot, this.currentQuality);
+    const { bass, chord: defaultChord } = buildVoicing(
+      this.currentRoot,
+      this.currentQuality,
+      this.currentVoicing,
+      this.voiceLeading
+    );
+    const chord = this.currentVoicing || defaultChord;
+    this.staccatoOffTime = null;
 
     if (this.style === "sustained") {
       if (isNewChord) {
@@ -173,7 +265,7 @@ export class WebAccompanist {
 
     if (this.style === "ballad") {
       output.allNotesOff();
-      if (this.stepIndex % 2 === 0) {
+      if (this.stepIndex % 4 === 0) {
         output.noteOn(bass, 82);
         output.playNotes(chord, 72);
       } else {
@@ -195,6 +287,52 @@ export class WebAccompanist {
       const note = this.stepIndex % 2 === 0 ? bass : fifth;
       output.allNotesOff();
       output.noteOn(note, 85);
+      return;
+    }
+
+    if (this.style === "reggae_skank") {
+      output.allNotesOff();
+      if (this.stepIndex % 2 === 1) {
+        output.playNotes(chord, 82);
+        this.staccatoOffTime = nowSec + Math.min(0.14, beatSec * 0.22);
+      } else if (this.stepIndex % 4 === 0) {
+        output.noteOn(bass, 78);
+        this.staccatoOffTime = nowSec + Math.min(0.2, beatSec * 0.35);
+      }
+      return;
+    }
+
+    if (this.style === "blues_shuffle") {
+      output.allNotesOff();
+      const step = this.stepIndex % 4;
+      if (step === 0 || step === 1) {
+        output.playNotes([bass, bass + 7], step === 0 ? 82 : 68);
+      } else {
+        output.playNotes([bass, bass + 9], step === 2 ? 80 : 68);
+      }
+      if (step === 0 || step === 3) {
+        output.playNotes(chord.slice(0, 3), step === 0 ? 66 : 58);
+      }
+      return;
+    }
+
+    if (this.style === "alberti") {
+      const c0 = chord[0];
+      const c1 = chord[1] ?? c0 + 4;
+      const c2 = chord[2] ?? c0 + 7;
+      const pattern = [c0, c2, c1, c2];
+      output.allNotesOff();
+      if (this.stepIndex % 4 === 0) output.noteOn(bass, 76);
+      output.noteOn(pattern[this.stepIndex % 4], 72);
+      return;
+    }
+
+    if (this.style === "coldplay_pulse") {
+      output.allNotesOff();
+      const step = this.stepIndex % 8;
+      const vel = step === 0 || step === 4 ? 84 : step % 2 === 0 ? 68 : 60;
+      if (step === 0 || step === 4) output.noteOn(bass, 82);
+      output.playNotes(chord, vel);
     }
   }
 }
