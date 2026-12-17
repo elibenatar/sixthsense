@@ -448,7 +448,9 @@ voiceLeadingToggle.addEventListener("change", () => {
 });
 feedbackGuardToggle.addEventListener("change", () => {
   const on = feedbackGuardToggle.checked;
-  feedbackGuardLabel.textContent = on ? "On (open speakers)" : "Off (recommended for headphones)";
+  feedbackGuardLabel.textContent = on
+    ? "On (recommended for mobile / speakers)"
+    : "Off (recommended for headphones / interface)";
   if (analyzer) analyzer.feedbackGuard = on;
   accompanist.feedbackGuard = on;
 });

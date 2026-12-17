@@ -13,120 +13,142 @@
         <h1>SixthSense <span class="badge">Web</span></h1>
         <p class="subtitle">Real-time guitar-to-piano accompaniment, Trade Riffs &amp; Looper (Web Audio + Web MIDI)</p>
       </div>
-      <button id="toggleBtn" class="btn-primary">Start Listening</button>
+      <a class="btn-github" href="https://github.com/elibenatar/sixthsense" target="_blank" rel="noopener">
+        GitHub Repo ↗
+      </a>
     </header>
 
-    <section class="controls-grid">
-      <label class="field">
-        <span>Audio Input (Mic / Interface)</span>
-        <select id="audioSelect">
-          <option value="">Default Microphone</option>
-        </select>
-      </label>
+    <section class="control-sections">
+      <div class="control-group">
+        <div class="group-title">Hardware &amp; Connection</div>
+        <div class="controls-grid">
+          <label class="field">
+            <span>Audio Input (Mic / Interface)</span>
+            <select id="audioSelect">
+              <option value="">Default Microphone</option>
+            </select>
+          </label>
 
-      <label class="field">
-        <span>MIDI Output</span>
-        <select id="midiSelect">
-          <option value="synth">Browser Synth (Speakers / Headphones)</option>
-        </select>
-      </label>
+          <label class="field">
+            <span>MIDI Output</span>
+            <select id="midiSelect">
+              <option value="synth">Browser Synth (Speakers / Headphones)</option>
+            </select>
+          </label>
 
-      <label class="field">
-        <span>MIDI Channel</span>
-        <select id="channelSelect">
-          <option value="0" selected>Channel 1 (Default)</option>
-          <option value="1">Channel 2</option>
-          <option value="2">Channel 3</option>
-          <option value="3">Channel 4 (Panel Voice)</option>
-          <option value="4">Channel 5</option>
-          <option value="5">Channel 6</option>
-          <option value="6">Channel 7</option>
-          <option value="7">Channel 8</option>
-          <option value="8">Channel 9</option>
-          <option value="9">Channel 10 (Drums)</option>
-          <option value="10">Channel 11</option>
-          <option value="11">Channel 12</option>
-          <option value="12">Channel 13</option>
-          <option value="13">Channel 14</option>
-          <option value="14">Channel 15</option>
-          <option value="15">Channel 16</option>
-        </select>
-      </label>
+          <label class="field">
+            <span>MIDI Channel</span>
+            <select id="channelSelect">
+              <option value="0" selected>Channel 1 (Default)</option>
+              <option value="1">Channel 2</option>
+              <option value="2">Channel 3</option>
+              <option value="3">Channel 4 (Panel Voice)</option>
+              <option value="4">Channel 5</option>
+              <option value="5">Channel 6</option>
+              <option value="6">Channel 7</option>
+              <option value="7">Channel 8</option>
+              <option value="8">Channel 9</option>
+              <option value="9">Channel 10 (Drums)</option>
+              <option value="10">Channel 11</option>
+              <option value="11">Channel 12</option>
+              <option value="12">Channel 13</option>
+              <option value="13">Channel 14</option>
+              <option value="14">Channel 15</option>
+              <option value="15">Channel 16</option>
+            </select>
+          </label>
+        </div>
+      </div>
 
-      <label class="field">
-        <span>Jam / Tracking Mode</span>
-        <select id="trackingModeSelect">
-          <optgroup label="Chord Accompaniment">
-            <option value="strum_lock" selected>Strum-Lock (Lock Between Strums)</option>
-            <option value="individual">Individual Notes (Block Strums)</option>
-            <option value="continuous">Continuous Chords (Auto)</option>
-          </optgroup>
-          <optgroup label="Call &amp; Response (Trade Riffs)">
-            <option value="trade_mirror">Trade Riffs: Mirror Echo</option>
-            <option value="trade_harmony">Trade Riffs: Harmony (+3rd)</option>
-            <option value="trade_answer">Trade Riffs: Pentatonic Answer</option>
-          </optgroup>
-          <optgroup label="Looper">
-            <option value="teach_loop">Teach &amp; Solo (4-Chord Looper)</option>
-          </optgroup>
-        </select>
-      </label>
+      <div class="control-group">
+        <div class="group-title">Musical Controls</div>
+        <div class="controls-grid">
+          <label class="field">
+            <span>Jam / Tracking Mode</span>
+            <select id="trackingModeSelect">
+              <optgroup label="Chord Accompaniment">
+                <option value="strum_lock" selected>Strum-Lock (Lock Between Strums)</option>
+                <option value="individual">Individual Notes (Block Strums)</option>
+                <option value="continuous">Continuous Chords (Auto)</option>
+              </optgroup>
+              <optgroup label="Call &amp; Response (Trade Riffs)">
+                <option value="trade_mirror">Trade Riffs: Mirror Echo</option>
+                <option value="trade_harmony">Trade Riffs: Harmony (+3rd)</option>
+                <option value="trade_answer">Trade Riffs: Pentatonic Answer</option>
+              </optgroup>
+              <optgroup label="Looper">
+                <option value="teach_loop">Teach &amp; Solo (4-Chord Looper)</option>
+              </optgroup>
+            </select>
+          </label>
 
-      <label class="field">
-        <span>Piano Style</span>
-        <select id="styleSelect">
-          <option value="ballad" selected>Ballad</option>
-          <option value="sustained">Sustained (Pad / Organ)</option>
-          <option value="arpeggio">Arpeggio (Rolling)</option>
-          <option value="bass">Bass (Root–5th)</option>
-          <option value="reggae_skank">Reggae Skank (Off-Beat)</option>
-          <option value="blues_shuffle">Blues Shuffle (Boogie)</option>
-          <option value="alberti">Alberti / Pop Roll</option>
-          <option value="coldplay_pulse">Coldplay Pulse (8ths)</option>
-        </select>
-      </label>
+          <label class="field">
+            <span>Piano Style</span>
+            <select id="styleSelect">
+              <option value="ballad" selected>Ballad</option>
+              <option value="sustained">Sustained (Pad / Organ)</option>
+              <option value="arpeggio">Arpeggio (Rolling)</option>
+              <option value="bass">Bass (Root–5th)</option>
+              <option value="reggae_skank">Reggae Skank (Off-Beat)</option>
+              <option value="blues_shuffle">Blues Shuffle (Boogie)</option>
+              <option value="alberti">Alberti / Pop Roll</option>
+              <option value="coldplay_pulse">Coldplay Pulse (8ths)</option>
+            </select>
+          </label>
 
-      <label class="field">
-        <span>Voice</span>
-        <select id="voiceSelect">
-          <option value="keep">Keep Keyboard Voice (No PC)</option>
-          <option value="0" selected>Acoustic Piano</option>
-          <option value="1">Bright Piano</option>
-          <option value="4">Electric Piano</option>
-          <option value="16">Organ</option>
-          <option value="48">Strings</option>
-          <option value="88">Warm Pad</option>
-        </select>
-      </label>
+          <label class="field">
+            <span>Voice</span>
+            <select id="voiceSelect">
+              <option value="keep">Keep Keyboard Voice (No PC)</option>
+              <option value="0" selected>Acoustic Piano</option>
+              <option value="1">Bright Piano</option>
+              <option value="4">Electric Piano</option>
+              <option value="16">Organ</option>
+              <option value="48">Strings</option>
+              <option value="88">Warm Pad</option>
+            </select>
+          </label>
 
-      <label class="field">
-        <span>Chord Set</span>
-        <select id="chordSetSelect">
-          <option value="basic" selected>Basic (Major / Minor)</option>
-          <option value="extended">Extended (+ Dominant 7ths)</option>
-        </select>
-      </label>
+          <label class="field">
+            <span>Chord Set</span>
+            <select id="chordSetSelect">
+              <option value="basic" selected>Basic (Major / Minor)</option>
+              <option value="extended">Extended (+ Dominant 7ths)</option>
+            </select>
+          </label>
+        </div>
+      </div>
 
-      <label class="field">
-        <span>Mic Gate / Sensitivity (<span id="gateVal">0.004</span>)</span>
-        <input id="gateSlider" type="range" min="0.001" max="0.025" step="0.001" value="0.004" />
-      </label>
+      <div class="control-group">
+        <div class="group-title">Tracking &amp; Audio Tuning</div>
+        <div class="controls-grid">
+          <label class="field">
+            <span>Mic Gate / Sensitivity (<span id="gateVal">0.004</span>)</span>
+            <input id="gateSlider" type="range" min="0.001" max="0.025" step="0.001" value="0.004" />
+          </label>
 
-      <label class="field toggle-field">
-        <span>Voice Leading (Smooth Inversions)</span>
-        <span class="toggle-row">
-          <input id="voiceLeadingToggle" type="checkbox" checked />
-          <span id="voiceLeadingLabel">On (closest chord shapes)</span>
-        </span>
-      </label>
+          <label class="field toggle-field">
+            <span>Voice Leading (Smooth Inversions)</span>
+            <span class="toggle-row">
+              <input id="voiceLeadingToggle" type="checkbox" checked />
+              <span id="voiceLeadingLabel">On (closest chord shapes)</span>
+            </span>
+          </label>
 
-      <label class="field toggle-field">
-        <span>Open-Speaker Feedback Guard</span>
-        <span class="toggle-row">
-          <input id="feedbackGuardToggle" type="checkbox" />
-          <span id="feedbackGuardLabel">Off (recommended for headphones)</span>
-        </span>
-      </label>
+          <label class="field toggle-field">
+            <span>Open-Speaker Feedback Guard</span>
+            <span class="toggle-row">
+              <input id="feedbackGuardToggle" type="checkbox" checked />
+              <span id="feedbackGuardLabel">On (recommended for mobile / speakers)</span>
+            </span>
+          </label>
+        </div>
+      </div>
+    </section>
+
+    <section class="action-center">
+      <button id="toggleBtn" class="btn-primary btn-hero">Start Listening</button>
+      <div id="statusText" class="status-line">Ready to listen.</div>
     </section>
 
     <section id="sessionBar" class="session-bar hidden">
@@ -157,6 +179,11 @@
       </div>
     </section>
 
+    <section class="tips-box">
+      <p><strong>Tip:</strong> Feedback Guard is <strong>On</strong> by default for phones &amp; open speakers. If you're wearing headphones or using a direct guitar interface, uncheck it for maximum chord sensitivity.</p>
+      <p class="safari-note"><strong>Browser Note:</strong> USB-MIDI keyboards require <strong>Chrome or Edge</strong> (desktop or Android). <strong>Safari / iOS does not support Web MIDI</strong> (you can still try Browser Synth, though Chrome/Edge gives the best audio &amp; MIDI experience).</p>
+    </section>
+
     <section class="card chroma-card">
       <div class="card-label">Heard Notes (12-Note Pitch Spectrum)</div>
       <div id="chromaGrid" class="chroma-grid"></div>
@@ -166,11 +193,6 @@
       <div class="card-label">Live Piano Keys (G2 – G5)</div>
       <div id="pianoKeyboard" class="piano"></div>
     </section>
-
-    <footer class="footer">
-      <span id="statusText">Ready. Tip: Turn Feedback Guard ON only if using open speakers without headphones.</span>
-      <a href="https://github.com/elibenatar/sixthsense" target="_blank" rel="noopener">GitHub Repo</a>
-    </footer>
   </main>
 
   <script type="module" src="app.js"></script>

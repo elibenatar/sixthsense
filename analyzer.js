@@ -64,7 +64,7 @@ export class WebAudioAnalyzer {
     this.strumLockCommitSec = 0.115;
     this.hysteresis = 0.08;
     this.silenceResetSec = 1.2;
-    this.feedbackGuard = false;
+    this.feedbackGuard = true;
     this.includeSevenths = false;
     this.trackingMode = "strum_lock";
 

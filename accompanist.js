@@ -238,7 +238,7 @@ export class WebAccompanist {
     this.defaultBpm = 90;
     this.silenceTimeout = 1.4;
     this.lookaheadSec = 0.055; // Short 55ms lookahead for tight grooves + instant chord changes
-    this.feedbackGuard = false;
+    this.feedbackGuard = true;
 
     this.currentChord = null;
     this.currentRoot = null;
