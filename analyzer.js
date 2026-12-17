@@ -15,7 +15,7 @@ const CHORD_TEMPLATES = {
     [0, 1.0],
     [4, 0.8],
     [7, 0.85],
-    [10, 0.7],
+    [10, 0.75],
   ],
 };
 
@@ -24,8 +24,11 @@ function buildTemplates() {
   for (let root = 0; root < 12; root++) {
     for (const [quality, intervals] of Object.entries(CHORD_TEMPLATES)) {
       const vec = new Float32Array(12);
+      const inChord = new Uint8Array(12);
       for (const [semi, weight] of intervals) {
-        vec[(root + semi) % 12] = weight;
+        const pc = (root + semi) % 12;
+        vec[pc] = weight;
+        inChord[pc] = 1;
       }
       let norm = 0;
       for (let i = 0; i < 12; i++) norm += vec[i] * vec[i];
@@ -39,6 +42,8 @@ function buildTemplates() {
         root,
         quality,
         vec,
+        inChord,
+        bias: quality === "7" ? -0.05 : 0.0,
       });
     }
   }
@@ -48,11 +53,11 @@ function buildTemplates() {
 const TEMPLATES = buildTemplates();
 
 export class WebAudioAnalyzer {
-  constructor(sampleRate, fftSize = 8192) {
+  constructor(sampleRate, fftSize = 4096) {
     this.sampleRate = sampleRate;
     this.fftSize = fftSize;
-    this.noiseFloor = 0.008;
-    this.minConfidence = 0.62;
+    this.noiseFloor = 0.004;
+    this.minConfidence = 0.52;
     this.stabilityFrames = 2;
 
     this.chromaSmooth = new Float32Array(12);
@@ -63,16 +68,10 @@ export class WebAudioAnalyzer {
     this.candidateCount = 0;
     this.stableChord = null;
 
-    const binCount = fftSize / 2;
-    this.binPitchClasses = new Int8Array(binCount).fill(-1);
-    const freqStep = sampleRate / fftSize;
-    for (let i = 1; i < binCount; i++) {
-      const freq = i * freqStep;
-      if (freq >= 75 && freq <= 1200) {
-        const midi = Math.round(69 + 12 * Math.log2(freq / 440));
-        this.binPitchClasses[i] = ((midi % 12) + 12) % 12;
-      }
-    }
+    this.freqStep = sampleRate / fftSize;
+    this.minBin = Math.max(2, Math.floor(75 / this.freqStep));
+    this.maxBin = Math.min(fftSize / 2 - 2, Math.ceil(1400 / this.freqStep));
+    this.bassMaxBin = Math.min(this.maxBin, Math.ceil(230 / this.freqStep));
   }
 
   estimateBpm() {
@@ -91,57 +90,134 @@ export class WebAudioAnalyzer {
     return Math.round(bpm * 10) / 10;
   }
 
-  processFrame(timeDomain, freqBytes, nowSec) {
+  processFrame(timeDomain, freqDb, nowSec) {
+    // Compute RMS over the most recent 1024 samples (~21ms) for fast onset response.
+    const recentLen = Math.min(1024, timeDomain.length);
+    const startIdx = timeDomain.length - recentLen;
     let sumSq = 0;
-    for (let i = 0; i < timeDomain.length; i++) {
+    for (let i = startIdx; i < timeDomain.length; i++) {
       sumSq += timeDomain[i] * timeDomain[i];
     }
-    const rms = Math.sqrt(sumSq / timeDomain.length);
+    const rms = Math.sqrt(sumSq / recentLen);
 
     let strumDetected = false;
-    if (rms > this.noiseFloor * 2 && rms > this.prevRms * 1.75 && nowSec - this.lastStrumTime > 0.16) {
+    if (rms > this.noiseFloor * 1.8 && rms > this.prevRms * 1.45 && nowSec - this.lastStrumTime > 0.12) {
       strumDetected = true;
       this.lastStrumTime = nowSec;
       this.strumTimes.push(nowSec);
       if (this.strumTimes.length > 12) this.strumTimes.shift();
     }
-    this.prevRms = 0.7 * this.prevRms + 0.3 * rms;
+    this.prevRms = 0.65 * this.prevRms + 0.35 * rms;
 
     if (rms < this.noiseFloor) {
-      for (let i = 0; i < 12; i++) this.chromaSmooth[i] *= 0.75;
+      for (let i = 0; i < 12; i++) this.chromaSmooth[i] *= 0.6;
       this.candidateLabel = null;
       this.candidateCount = 0;
-      return { chordName: null, root: null, quality: null, confidence: 0, rms, strumDetected: false, bpm: this.estimateBpm() };
+      return {
+        chordName: null,
+        root: null,
+        quality: null,
+        confidence: 0,
+        rms,
+        strumDetected: false,
+        bpm: this.estimateBpm(),
+        chroma: new Float32Array(12),
+      };
     }
 
+    // Estimate spectral noise baseline (median dB in guitar band) to reject room hum.
+    let dbSum = 0;
+    let dbCount = 0;
+    let maxDb = -120;
+    for (let i = this.minBin; i <= this.maxBin; i++) {
+      const v = freqDb[i];
+      if (Number.isFinite(v) && v > -120) {
+        dbSum += v;
+        dbCount++;
+        if (v > maxDb) maxDb = v;
+      }
+    }
+    const avgDb = dbCount > 0 ? dbSum / dbCount : -90;
+    const peakThresholdDb = Math.max(avgDb + 6.0, maxDb - 28.0);
+
+    // Local peak picking with parabolic frequency interpolation for sharp low-note pitch.
     const chroma = new Float32Array(12);
-    for (let i = 0; i < freqBytes.length; i++) {
-      const pc = this.binPitchClasses[i];
-      if (pc >= 0) {
-        const mag = freqBytes[i] / 255;
-        chroma[pc] += mag * mag;
+    let bassPc = -1;
+    let bassPeakDb = -120;
+
+    for (let i = this.minBin; i <= this.maxBin; i++) {
+      const v = freqDb[i];
+      if (v < peakThresholdDb) continue;
+      const left = freqDb[i - 1];
+      const right = freqDb[i + 1];
+      if (v >= left && v >= right) {
+        const denom = left - 2 * v + right;
+        const delta = Math.abs(denom) > 1e-6 ? 0.5 * (left - right) / denom : 0;
+        const clampedDelta = Math.max(-0.5, Math.min(0.5, delta));
+        const freq = (i + clampedDelta) * this.freqStep;
+        const midi = Math.round(69 + 12 * Math.log2(freq / 440));
+        const pc = ((midi % 12) + 12) % 12;
+
+        // Convert dB above threshold to linear amplitude weight.
+        const weight = Math.pow(10, (v - peakThresholdDb) / 20);
+        chroma[pc] += weight;
+
+        if (i <= this.bassMaxBin && v > bassPeakDb) {
+          bassPeakDb = v;
+          bassPc = pc;
+        }
       }
     }
 
-    const alpha = strumDetected ? 0.65 : 0.35;
+    // Fast snap on strum, responsive smoothing while sustaining.
+    const alpha = strumDetected ? 0.88 : 0.45;
     for (let i = 0; i < 12; i++) {
       this.chromaSmooth[i] = (1 - alpha) * this.chromaSmooth[i] + alpha * chroma[i];
     }
 
     let norm = 0;
-    for (let i = 0; i < 12; i++) norm += this.chromaSmooth[i] * this.chromaSmooth[i];
+    let maxChroma = 0;
+    for (let i = 0; i < 12; i++) {
+      norm += this.chromaSmooth[i] * this.chromaSmooth[i];
+      if (this.chromaSmooth[i] > maxChroma) maxChroma = this.chromaSmooth[i];
+    }
     norm = Math.sqrt(norm);
-    if (norm <= 1e-8) {
-      return { chordName: null, root: null, quality: null, confidence: 0, rms, strumDetected, bpm: this.estimateBpm() };
+
+    const displayChroma = new Float32Array(12);
+    if (maxChroma > 1e-6) {
+      for (let i = 0; i < 12; i++) displayChroma[i] = this.chromaSmooth[i] / maxChroma;
+    }
+
+    if (norm <= 1e-6) {
+      return {
+        chordName: null,
+        root: null,
+        quality: null,
+        confidence: 0,
+        rms,
+        strumDetected,
+        bpm: this.estimateBpm(),
+        chroma: displayChroma,
+      };
     }
 
     let best = TEMPLATES[0];
     let bestScore = -1;
     for (const tpl of TEMPLATES) {
       let dot = 0;
-      for (let i = 0; i < 12; i++) dot += (this.chromaSmooth[i] / norm) * tpl.vec[i];
-      if (dot > bestScore) {
-        bestScore = dot;
+      let outPenalty = 0;
+      for (let i = 0; i < 12; i++) {
+        const c = this.chromaSmooth[i] / norm;
+        if (tpl.inChord[i]) {
+          dot += c * tpl.vec[i];
+        } else {
+          outPenalty += c * 0.22;
+        }
+      }
+      const bassBonus = bassPc === tpl.root ? 0.12 : 0.0;
+      const score = Math.max(0, Math.min(1, dot - outPenalty + bassBonus + tpl.bias));
+      if (score > bestScore) {
+        bestScore = score;
         best = tpl;
       }
     }
@@ -155,6 +231,7 @@ export class WebAudioAnalyzer {
         rms,
         strumDetected,
         bpm: this.estimateBpm(),
+        chroma: displayChroma,
       };
     }
 
@@ -178,6 +255,7 @@ export class WebAudioAnalyzer {
       rms,
       strumDetected,
       bpm: this.estimateBpm(),
+      chroma: displayChroma,
     };
   }
 }

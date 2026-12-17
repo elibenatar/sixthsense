@@ -1,4 +1,4 @@
-import { WebAudioAnalyzer } from "./analyzer.js";
+import { NOTE_NAMES, WebAudioAnalyzer } from "./analyzer.js";
 import { WebAccompanist, WebOutput, midiToNoteName } from "./accompanist.js";
 
 const toggleBtn = document.getElementById("toggleBtn");
@@ -6,6 +6,8 @@ const audioSelect = document.getElementById("audioSelect");
 const midiSelect = document.getElementById("midiSelect");
 const styleSelect = document.getElementById("styleSelect");
 const voiceSelect = document.getElementById("voiceSelect");
+const gateSlider = document.getElementById("gateSlider");
+const gateVal = document.getElementById("gateVal");
 const chordDisplay = document.getElementById("chordDisplay");
 const strumBadge = document.getElementById("strumBadge");
 const confText = document.getElementById("confText");
@@ -15,9 +17,11 @@ const levelBar = document.getElementById("levelBar");
 const notesDisplay = document.getElementById("notesDisplay");
 const statusText = document.getElementById("statusText");
 const pianoKeyboard = document.getElementById("pianoKeyboard");
+const chromaGrid = document.getElementById("chromaGrid");
 
 const BLACK_PCS = new Set([1, 3, 6, 8, 10]);
 const keyElements = new Map();
+const chromaBars = [];
 
 function buildKeyboard() {
   for (let midi = 43; midi <= 76; midi++) {
@@ -33,7 +37,27 @@ function buildKeyboard() {
   }
 }
 
+function buildChromaBars() {
+  for (let i = 0; i < 12; i++) {
+    const col = document.createElement("div");
+    col.className = "chroma-col";
+    const wrap = document.createElement("div");
+    wrap.className = "chroma-bar-wrap";
+    const bar = document.createElement("div");
+    bar.className = "chroma-bar";
+    const label = document.createElement("div");
+    label.className = "chroma-label";
+    label.textContent = NOTE_NAMES[i];
+    wrap.appendChild(bar);
+    col.appendChild(wrap);
+    col.appendChild(label);
+    chromaGrid.appendChild(col);
+    chromaBars.push(bar);
+  }
+}
+
 buildKeyboard();
+buildChromaBars();
 
 let midiAccess = null;
 let audioCtx = null;
@@ -58,16 +82,23 @@ async function initMidiAndAudioDevices() {
     statusText.textContent = "Web MIDI not supported in this browser (use Chrome/Edge for CT-S100). Browser Synth is ready.";
   }
 
-  if (navigator.mediaDevices && navigator.mediaDevices.enumerateDevices) {
-    const devs = await navigator.mediaDevices.enumerateDevices();
-    const inputs = devs.filter((d) => d.kind === "audioinput");
-    for (const dev of inputs) {
-      const opt = document.createElement("option");
-      opt.value = dev.deviceId;
-      opt.textContent = dev.label || `Microphone (${dev.deviceId.slice(0, 6)})`;
-      audioSelect.appendChild(opt);
-    }
+  await refreshAudioInputs();
+}
+
+async function refreshAudioInputs() {
+  if (!navigator.mediaDevices || !navigator.mediaDevices.enumerateDevices) return;
+  const prev = audioSelect.value;
+  audioSelect.innerHTML = '<option value="">Default Microphone</option>';
+  const devs = await navigator.mediaDevices.enumerateDevices();
+  const inputs = devs.filter((d) => d.kind === "audioinput");
+  for (const dev of inputs) {
+    if (!dev.deviceId) continue;
+    const opt = document.createElement("option");
+    opt.value = dev.deviceId;
+    opt.textContent = dev.label || `Microphone (${dev.deviceId.slice(0, 6)})`;
+    audioSelect.appendChild(opt);
   }
+  if (prev) audioSelect.value = prev;
 }
 
 function refreshMidiOutputs() {
@@ -108,38 +139,51 @@ function updateKeyboardVisuals(activeNotes) {
 }
 
 async function start() {
-  const constraints = {
-    audio: audioSelect.value ? { deviceId: { exact: audioSelect.value } } : true,
+  // Disable voice processing (crucial on Android/Pixel so guitar isn't filtered out or delayed!).
+  const audioConstraints = {
+    echoCancellation: false,
+    noiseSuppression: false,
+    autoGainControl: false,
   };
-  mediaStream = await navigator.mediaDevices.getUserMedia(constraints);
-  audioCtx = new AudioContext();
+  if (audioSelect.value) {
+    audioConstraints.deviceId = { exact: audioSelect.value };
+  }
+
+  mediaStream = await navigator.mediaDevices.getUserMedia({ audio: audioConstraints });
+  await refreshAudioInputs();
+
+  audioCtx = new AudioContext({ latencyHint: "interactive" });
+  if (audioCtx.state === "suspended") {
+    await audioCtx.resume();
+  }
   output.audioCtx = audioCtx;
   applyMidiSelection();
 
   const source = audioCtx.createMediaStreamSource(mediaStream);
   analyserNode = audioCtx.createAnalyser();
-  analyserNode.fftSize = 8192;
+  analyserNode.fftSize = 4096;
   analyserNode.smoothingTimeConstant = 0;
   source.connect(analyserNode);
 
   analyzer = new WebAudioAnalyzer(audioCtx.sampleRate, analyserNode.fftSize);
+  analyzer.noiseFloor = Number(gateSlider.value);
   accompanist = new WebAccompanist(styleSelect.value);
 
   const timeBuf = new Float32Array(analyserNode.fftSize);
-  const freqBuf = new Uint8Array(analyserNode.frequencyBinCount);
+  const freqDbBuf = new Float32Array(analyserNode.frequencyBinCount);
 
   running = true;
   toggleBtn.textContent = "Stop Listening";
   toggleBtn.classList.add("active");
-  statusText.textContent = "Listening live... strum a chord on your guitar!";
+  statusText.textContent = `Listening (${audioCtx.sampleRate} Hz, raw mic)... strum a chord!`;
 
   const tick = () => {
     if (!running) return;
     analyserNode.getFloatTimeDomainData(timeBuf);
-    analyserNode.getByteFrequencyData(freqBuf);
+    analyserNode.getFloatFrequencyData(freqDbBuf);
 
     const nowSec = performance.now() / 1000;
-    const det = analyzer.processFrame(timeBuf, freqBuf, nowSec);
+    const det = analyzer.processFrame(timeBuf, freqDbBuf, nowSec);
     accompanist.update(det, output, nowSec);
 
     chordDisplay.textContent = det.chordName || "---";
@@ -148,7 +192,11 @@ async function start() {
     confText.textContent = `${confPct}%`;
     confBar.style.width = `${confPct}%`;
     bpmDisplay.textContent = det.bpm ? `${det.bpm.toFixed(1)} BPM` : "--- BPM";
-    levelBar.style.width = `${Math.min(100, Math.round((det.rms / 0.2) * 100))}%`;
+    levelBar.style.width = `${Math.min(100, Math.round((det.rms / 0.12) * 100))}%`;
+
+    for (let i = 0; i < 12; i++) {
+      chromaBars[i].style.height = `${Math.round(det.chroma[i] * 100)}%`;
+    }
 
     const active = output.activeNotes;
     notesDisplay.textContent = active.size
@@ -166,6 +214,7 @@ function stop() {
   if (rafId) cancelAnimationFrame(rafId);
   output.allNotesOff();
   updateKeyboardVisuals(new Set());
+  for (const bar of chromaBars) bar.style.height = "0%";
   if (mediaStream) {
     mediaStream.getTracks().forEach((t) => t.stop());
     mediaStream = null;
@@ -198,6 +247,10 @@ styleSelect.addEventListener("change", () => {
 });
 voiceSelect.addEventListener("change", () => {
   output.setVoice(Number(voiceSelect.value));
+});
+gateSlider.addEventListener("input", () => {
+  gateVal.textContent = Number(gateSlider.value).toFixed(3);
+  if (analyzer) analyzer.noiseFloor = Number(gateSlider.value);
 });
 
 initMidiAndAudioDevices();

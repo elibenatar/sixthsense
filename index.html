@@ -52,6 +52,11 @@
           <option value="88">Warm Pad</option>
         </select>
       </label>
+
+      <label class="field">
+        <span>Mic Gate / Sensitivity (<span id="gateVal">0.004</span>)</span>
+        <input id="gateSlider" type="range" min="0.001" max="0.025" step="0.001" value="0.004" />
+      </label>
     </section>
 
     <section class="readout-grid">
@@ -74,13 +79,18 @@
       </div>
     </section>
 
+    <section class="card chroma-card">
+      <div class="card-label">Heard Notes (12-Note Pitch Spectrum)</div>
+      <div id="chromaGrid" class="chroma-grid"></div>
+    </section>
+
     <section class="card piano-card">
       <div class="card-label">Live Piano Keys (G2 – B4)</div>
       <div id="pianoKeyboard" class="piano"></div>
     </section>
 
     <footer class="footer">
-      <span id="statusText">Ready. Use Chrome or Edge for Web MIDI (Casio CT-S100), or use Browser Synth.</span>
+      <span id="statusText">Ready. Tip: Use headphones on mobile/laptop so the mic only hears your guitar!</span>
       <a href="https://github.com/elibenatar/sixthsense" target="_blank" rel="noopener">GitHub Repo</a>
     </footer>
   </main>
