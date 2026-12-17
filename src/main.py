@@ -9,7 +9,7 @@ from rich.console import Console
 from rich.live import Live
 
 from src.accompanist import STYLES, Accompanist, build_voicing
-from src.analyzer import AudioAnalyzer, ChordDetection
+from src.analyzer import TRACKING_MODES, AudioAnalyzer, ChordDetection
 from src.audio_in import LiveAudioStream, WavAudioStream, list_audio_inputs
 from src.dashboard import render_dashboard
 from src.midi_out import VOICES, MidiOutput, find_casio_port, list_midi_outputs
@@ -27,6 +27,12 @@ def _parse_args() -> argparse.Namespace:
     parser.add_argument("--audio-device", type=str, default=None, help="Audio input device index or name.")
     parser.add_argument("--midi-port", type=str, default=None, help="MIDI output port name (auto-detects Casio).")
     parser.add_argument("--style", choices=STYLES, default="ballad", help="Piano accompaniment style.")
+    parser.add_argument(
+        "--mode",
+        choices=TRACKING_MODES,
+        default="strum_lock",
+        help="Chord tracking mode: strum_lock (lock until next strum), individual (fingerpicking/no strums), continuous.",
+    )
     parser.add_argument("--voice", choices=tuple(VOICES.keys()), default="piano", help="MIDI instrument voice.")
     parser.add_argument("--dry-run", action="store_true", help="Run without opening a physical MIDI output port.")
     parser.add_argument("--gate", type=float, default=0.004, help="Mic noise gate RMS threshold (default: 0.004).")
@@ -100,6 +106,7 @@ def main() -> None:
         noise_floor=args.gate,
         feedback_guard=args.feedback_guard,
         include_sevenths=args.sevenths,
+        tracking_mode=args.mode,
     )
     accompanist = Accompanist(style=args.style)
 

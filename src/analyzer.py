@@ -64,6 +64,9 @@ _IS_SEVENTH = np.array([item[2] == "7" for item in _LABELS], dtype=bool)
 _LABEL_TO_IDX = {item[0]: idx for idx, item in enumerate(_LABELS)}
 
 
+TRACKING_MODES = ("strum_lock", "individual", "continuous")
+
+
 class AudioAnalyzer:
     """Converts mono audio chunks into chord, strum, and BPM estimates."""
 
@@ -78,7 +81,10 @@ class AudioAnalyzer:
         hysteresis: float = 0.08,
         feedback_guard: bool = False,
         include_sevenths: bool = False,
+        tracking_mode: str = "strum_lock",
     ) -> None:
+        if tracking_mode not in TRACKING_MODES:
+            raise ValueError(f"Unknown tracking_mode '{tracking_mode}'. Choose from: {', '.join(TRACKING_MODES)}")
         self.sample_rate = sample_rate
         self.window_size = window_size
         self.noise_floor = noise_floor
@@ -88,6 +94,7 @@ class AudioAnalyzer:
         self.hysteresis = hysteresis
         self.feedback_guard = feedback_guard
         self.include_sevenths = include_sevenths
+        self.tracking_mode = tracking_mode
 
         self._buffer = np.zeros(window_size, dtype=np.float32)
         self._hann = np.hanning(window_size).astype(np.float32)
@@ -107,6 +114,7 @@ class AudioAnalyzer:
         self._candidate_label: str | None = None
         self._candidate_since: float = 0.0
         self._stable_chord: tuple[str, int, str] | None = None
+        self._strum_window_open: bool = False
 
     def reset(self) -> None:
         """Reset internal buffers and smoothing state."""
@@ -120,6 +128,7 @@ class AudioAnalyzer:
         self._candidate_label = None
         self._candidate_since = 0.0
         self._stable_chord = None
+        self._strum_window_open = False
 
     def _estimate_bpm(self) -> float | None:
         """Estimate tempo in BPM from recent strum onset intervals."""
@@ -167,7 +176,8 @@ class AudioAnalyzer:
         in_blanking = self.feedback_guard and (now - last_piano_trigger_time) < 0.16
         strum_detected = False
         if (
-            not in_blanking
+            self.tracking_mode != "individual"
+            and not in_blanking
             and rms > self.noise_floor * 1.8
             and rms > self._prev_rms * 1.45
             and (now - self._last_strum_time) > 0.14
@@ -175,6 +185,7 @@ class AudioAnalyzer:
             strum_detected = True
             self._last_strum_time = now
             self._strum_times.append(now)
+            self._strum_window_open = True
             # Clear stale chroma so the new strum rings cleanly after settle delay.
             self._chroma_smooth *= 0.25
         self._prev_rms = 0.65 * self._prev_rms + 0.35 * rms
@@ -233,7 +244,8 @@ class AudioAnalyzer:
                 chroma[pc] *= 0.55
 
         # Time-normalized exponential smoothing (frame-rate independent).
-        tau = 0.065
+        # Individual-note mode uses a longer tau to accumulate arpeggiated notes cleanly.
+        tau = 0.16 if self.tracking_mode == "individual" else 0.065
         alpha = float(1.0 - np.exp(-dt / tau))
         self._chroma_smooth = (1.0 - alpha) * self._chroma_smooth + alpha * chroma
 
@@ -271,7 +283,7 @@ class AudioAnalyzer:
         best_label, best_root, best_quality, _ = _LABELS[best_idx]
 
         # Wait briefly right after a strum for pick-click noise to settle before switching.
-        if since_strum < self.strum_settle_sec:
+        if self.tracking_mode != "individual" and since_strum < self.strum_settle_sec:
             return ChordDetection(
                 chord_name=self._stable_chord[0] if self._stable_chord else None,
                 root=self._stable_chord[1] if self._stable_chord else None,
@@ -281,6 +293,20 @@ class AudioAnalyzer:
                 strum_detected=strum_detected,
                 bpm=self._estimate_bpm(),
             )
+
+        # In strum_lock mode, only allow chord changes inside the post-strum window (or initial lock).
+        if self.tracking_mode == "strum_lock" and self._stable_chord is not None:
+            if not self._strum_window_open or since_strum > 0.26:
+                self._strum_window_open = False
+                return ChordDetection(
+                    chord_name=self._stable_chord[0],
+                    root=self._stable_chord[1],
+                    quality=self._stable_chord[2],
+                    confidence=confidence,
+                    rms=rms,
+                    strum_detected=strum_detected,
+                    bpm=self._estimate_bpm(),
+                )
 
         if confidence < self.min_confidence:
             return ChordDetection(
@@ -297,9 +323,17 @@ class AudioAnalyzer:
             self._candidate_label = best_label
             self._candidate_since = now
 
-        required_hold = 0.065 if since_strum < 0.30 else self.hold_sec
+        if self.tracking_mode == "individual":
+            required_hold = max(self.hold_sec, 0.20)
+        elif self.tracking_mode == "strum_lock":
+            required_hold = 0.055
+        else:
+            required_hold = 0.065 if since_strum < 0.30 else self.hold_sec
+
         if (now - self._candidate_since) >= required_hold or self._stable_chord is None:
             self._stable_chord = (best_label, best_root, best_quality)
+            if self.tracking_mode == "strum_lock" and since_strum >= self.strum_settle_sec:
+                self._strum_window_open = False
 
         chord_name, root, quality = self._stable_chord
         return ChordDetection(

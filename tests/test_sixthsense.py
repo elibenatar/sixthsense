@@ -104,6 +104,7 @@ class TestSixthSense(unittest.TestCase):
         self.assertFalse(det_blanked.strum_detected)
 
         # Even if piano is holding G (43, 67, 71, 74), a mixed G(soft)+C(guitar) should detect C.
+        analyzer.tracking_mode = "continuous"
         guitar_c = _synthesize_chord([48, 52, 55, 60], duration_s=0.35, sr=sr)
         bleed_g = _synthesize_chord([43, 67, 71, 74], duration_s=0.35, sr=sr) * 0.65
         mixed = (guitar_c + bleed_g).astype(np.float32)
@@ -136,6 +137,31 @@ class TestSixthSense(unittest.TestCase):
         # A single 46ms blip of Em should NOT flip the locked G chord.
         det_blip = analyzer.process_chunk(em_audio[:block], timestamp=t)
         self.assertEqual(det_blip.chord_name, "G")
+
+    def test_strum_lock_and_individual_modes(self) -> None:
+        sr = 44100
+        block = 2048
+
+        # Strum-lock: once locked on G, quiet transition to Em without a strum stays locked on G.
+        sl = AudioAnalyzer(sample_rate=sr, tracking_mode="strum_lock")
+        g_audio = _synthesize_chord([43, 47, 50, 55], duration_s=0.35, sr=sr)
+        quiet_em = _synthesize_chord([40, 47, 52, 55, 59], duration_s=0.35, sr=sr) * 0.4
+        t = 1.0
+        det = None
+        for i in range(0, len(g_audio) - block + 1, block):
+            det = sl.process_chunk(g_audio[i : i + block], timestamp=t)
+            t += block / sr
+        self.assertEqual(det.chord_name, "G")
+
+        for i in range(0, len(quiet_em) - block + 1, block):
+            det = sl.process_chunk(quiet_em[i : i + block], timestamp=t)
+            t += block / sr
+        self.assertEqual(det.chord_name, "G")
+
+        # Individual mode: never fires strum_detected even on sudden loudness jump.
+        ind = AudioAnalyzer(sample_rate=sr, tracking_mode="individual")
+        det_ind = ind.process_chunk(g_audio[:block], timestamp=1.0)
+        self.assertFalse(det_ind.strum_detected)
 
 
 if __name__ == "__main__":
