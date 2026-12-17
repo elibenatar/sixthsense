@@ -29,6 +29,7 @@ def render_dashboard(
     midi_name: str,
     style: str,
     voice: str,
+    status_text: str = "",
 ) -> Panel:
     """Build the Rich Panel representing the current SixthSense studio state."""
     grid = Table.grid(expand=True, padding=(0, 1))
@@ -67,6 +68,8 @@ def render_dashboard(
 
     meta = Table.grid(expand=True, padding=(0, 1))
     meta.add_row(Text(""))
+    if status_text:
+        meta.add_row(Text(f"Session     : {status_text}", style="bold yellow"))
     meta.add_row(Text(f"Piano Notes : {notes_str}", style="bold green"))
     meta.add_row(Text(f"Audio In    : {audio_name}", style="dim"))
     meta.add_row(Text(f"MIDI Out    : {midi_name}", style="dim"))

@@ -6,8 +6,9 @@ import unittest
 import numpy as np
 
 from src.accompanist import STYLES, Accompanist, build_voicing
-from src.analyzer import AudioAnalyzer
+from src.analyzer import AudioAnalyzer, ChordDetection
 from src.midi_out import MidiOutput, find_casio_port, midi_to_note_name
+from src.riff_trader import TRADE_MODES, ChordLooper, RiffTrader
 
 
 def _synthesize_chord(midi_notes: list[int], duration_s: float = 0.4, sr: int = 44100) -> np.ndarray:
@@ -162,6 +163,60 @@ class TestSixthSense(unittest.TestCase):
         ind = AudioAnalyzer(sample_rate=sr, tracking_mode="individual")
         det_ind = ind.process_chunk(g_audio[:block], timestamp=1.0)
         self.assertFalse(det_ind.strum_detected)
+
+    def test_voice_leading_reduces_hand_movement(self) -> None:
+        _, c_chord = build_voicing(0, "maj", prev_chord=None, voice_leading=True)  # [60, 64, 67]
+        _, g_raw = build_voicing(7, "maj", prev_chord=c_chord, voice_leading=False)  # [67, 71, 74]
+        _, g_led = build_voicing(7, "maj", prev_chord=c_chord, voice_leading=True)  # [59, 62, 67]
+
+        raw_move = sum(min(abs(n - p) for p in c_chord) for n in g_raw)
+        led_move = sum(min(abs(n - p) for p in c_chord) for n in g_led)
+        self.assertLess(led_move, raw_move)
+
+    def test_all_trade_riffs_modes_handoff_and_respond(self) -> None:
+        for mode in TRADE_MODES:
+            trader = RiffTrader(mode=mode, pause_handoff_sec=0.3, min_note_sec=0.05)
+            with MidiOutput(dry_run=True) as midi:
+                # Play 2 notes (E4=64, G4=67), then pause.
+                trader.update(ChordDetection(None, None, None, 0.0, 0.1, False, None, detected_midi=64), midi, now=1.0)
+                trader.update(ChordDetection(None, None, None, 0.0, 0.1, False, None, detected_midi=64), midi, now=1.15)
+                trader.update(ChordDetection(None, None, None, 0.0, 0.1, False, None, detected_midi=67), midi, now=1.2)
+                trader.update(ChordDetection(None, None, None, 0.0, 0.1, False, None, detected_midi=67), midi, now=1.35)
+
+                # Silence for 0.4s triggers handoff.
+                trader.update(ChordDetection(None, None, None, 0.0, 0.0, False, None, detected_midi=None), midi, now=1.4)
+                trader.update(ChordDetection(None, None, None, 0.0, 0.0, False, None, detected_midi=None), midi, now=1.85)
+                self.assertEqual(trader.phase, "responding", f"{mode} failed to hand off")
+
+                # Advance one tick so piano plays its response notes.
+                trader.update(ChordDetection(None, None, None, 0.0, 0.0, False, None, detected_midi=None), midi, now=1.86)
+                self.assertTrue(len(midi.active_notes) > 0, f"{mode} played no response notes")
+
+    def test_chord_looper_teaches_and_loops(self) -> None:
+        looper = ChordLooper(loop_bars=4, beats_per_bar=4)
+        accompanist = Accompanist(style="ballad")
+        with MidiOutput(dry_run=True) as midi:
+            chords = [("G", 7, "maj"), ("D", 2, "maj"), ("Em", 4, "min"), ("C", 0, "maj")]
+            t = 1.0
+            for name, root, qual in chords:
+                looper.update(
+                    ChordDetection(name, root, qual, 0.9, 0.1, True, 120.0),
+                    accompanist,
+                    midi,
+                    now=t,
+                )
+                t += 1.0
+            self.assertEqual(looper.phase, "looping")
+            self.assertEqual(len(looper.progression), 4)
+            # Even with silent guitar input, looper continues driving accompaniment.
+            status = looper.update(
+                ChordDetection(None, None, None, 0.0, 0.0, False, None),
+                accompanist,
+                midi,
+                now=t + 2.5,
+            )
+            self.assertIn("LOOPING", status)
+            self.assertTrue(len(midi.active_notes) > 0)
 
 
 if __name__ == "__main__":

@@ -28,6 +28,7 @@ class ChordDetection:
     rms: float
     strum_detected: bool
     bpm: float | None
+    detected_midi: int | None = None
 
 
 def _build_templates() -> tuple[list[tuple[str, int, str, float]], np.ndarray, np.ndarray]:
@@ -216,6 +217,7 @@ class AudioAnalyzer:
         chroma = np.zeros(12, dtype=np.float32)
         bass_pc = -1
         bass_peak_db = -120.0
+        peaks: list[tuple[float, float]] = []
 
         for idx in range(self._min_bin, self._max_bin + 1):
             v = float(mag_db[idx])
@@ -228,6 +230,7 @@ class AudioAnalyzer:
                 delta = 0.5 * (left - right) / denom if abs(denom) > 1e-6 else 0.0
                 delta = max(-0.5, min(0.5, delta))
                 freq = (idx + delta) * self._freq_step
+                peaks.append((freq, v))
                 midi = int(round(69.0 + 12.0 * np.log2(freq / 440.0)))
                 pc = midi % 12
                 weight = 10.0 ** ((v - peak_threshold_db) / 20.0)
@@ -236,6 +239,16 @@ class AudioAnalyzer:
                 if idx <= self._bass_max_bin and v > bass_peak_db:
                     bass_peak_db = v
                     bass_pc = pc
+
+        # Monophonic fundamental pitch estimate for Trade Riffs:
+        # pick the lowest strong peak within 10 dB of the strongest peak (avoids harmonic jumps).
+        detected_midi: int | None = None
+        if peaks:
+            strongest_db = max(p[1] for p in peaks)
+            strong_peaks = [p for p in peaks if p[1] >= strongest_db - 10.0 and 80.0 <= p[0] <= 1100.0]
+            if strong_peaks:
+                fund_freq = min(strong_peaks, key=lambda p: p[0])[0]
+                detected_midi = int(round(69.0 + 12.0 * np.log2(fund_freq / 440.0)))
 
         # Attenuate pitch classes currently sounding on the piano to prevent self-locking.
         if self.feedback_guard and active_midi_notes:
@@ -259,6 +272,7 @@ class AudioAnalyzer:
                 rms=rms,
                 strum_detected=strum_detected,
                 bpm=self._estimate_bpm(),
+                detected_midi=detected_midi,
             )
 
         chroma_unit = self._chroma_smooth / norm
@@ -292,6 +306,7 @@ class AudioAnalyzer:
                 rms=rms,
                 strum_detected=strum_detected,
                 bpm=self._estimate_bpm(),
+                detected_midi=detected_midi,
             )
 
         # In strum_lock mode, only allow chord changes inside the post-strum window (or initial lock).
@@ -306,6 +321,7 @@ class AudioAnalyzer:
                     rms=rms,
                     strum_detected=strum_detected,
                     bpm=self._estimate_bpm(),
+                    detected_midi=detected_midi,
                 )
 
         if confidence < self.min_confidence:
@@ -317,6 +333,7 @@ class AudioAnalyzer:
                 rms=rms,
                 strum_detected=strum_detected,
                 bpm=self._estimate_bpm(),
+                detected_midi=detected_midi,
             )
 
         if best_label != self._candidate_label:
@@ -344,4 +361,5 @@ class AudioAnalyzer:
             rms=rms,
             strum_detected=strum_detected,
             bpm=self._estimate_bpm(),
+            detected_midi=detected_midi,
         )

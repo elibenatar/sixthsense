@@ -13,6 +13,9 @@ from src.analyzer import TRACKING_MODES, AudioAnalyzer, ChordDetection
 from src.audio_in import LiveAudioStream, WavAudioStream, list_audio_inputs
 from src.dashboard import render_dashboard
 from src.midi_out import VOICES, MidiOutput, find_casio_port, list_midi_outputs
+from src.riff_trader import TRADE_MODES, ChordLooper, RiffTrader
+
+ALL_MODES = (*TRACKING_MODES, *TRADE_MODES, "teach_loop")
 
 
 def _parse_args() -> argparse.Namespace:
@@ -29,9 +32,9 @@ def _parse_args() -> argparse.Namespace:
     parser.add_argument("--style", choices=STYLES, default="ballad", help="Piano accompaniment style.")
     parser.add_argument(
         "--mode",
-        choices=TRACKING_MODES,
+        choices=ALL_MODES,
         default="strum_lock",
-        help="Chord tracking mode: strum_lock (lock until next strum), individual (fingerpicking/no strums), continuous.",
+        help="Jam / tracking mode (chords, Trade Riffs, or 4-chord Teach & Solo looper).",
     )
     parser.add_argument("--voice", choices=tuple(VOICES.keys()), default="piano", help="MIDI instrument voice.")
     parser.add_argument("--dry-run", action="store_true", help="Run without opening a physical MIDI output port.")
@@ -45,6 +48,11 @@ def _parse_args() -> argparse.Namespace:
         "--sevenths",
         action="store_true",
         help="Include dominant 7th chords in detection (default: Major/Minor triads only).",
+    )
+    parser.add_argument(
+        "--no-voice-leading",
+        action="store_true",
+        help="Disable smooth chord inversion voice leading.",
     )
     parser.add_argument("--no-ui", action="store_true", help="Disable the Rich live dashboard and print plain logs.")
     return parser.parse_args()
@@ -69,12 +77,14 @@ def _print_devices(console: Console) -> None:
 
 
 def _run_midi_test(console: Console, midi_port: str | None, voice: str, dry_run: bool) -> None:
-    progression = [("C", 0, "maj"), ("G", 7, "maj"), ("A", 9, "min"), ("F", 5, "maj")]
+    progression = [("C", 0, "maj"), ("G", 7, "maj"), ("Am", 9, "min"), ("F", 5, "maj")]
     with MidiOutput(port_name=midi_port, dry_run=dry_run) as midi:
         midi.set_voice(voice)
         console.print(f"[bold]Testing MIDI output:[/bold] {midi.port_name} (voice={voice})")
+        prev_chord: list[int] | None = None
         for name, root, quality in progression:
-            bass, chord = build_voicing(root, quality)
+            bass, chord = build_voicing(root, quality, prev_chord=prev_chord, voice_leading=True)
+            prev_chord = chord
             midi.all_notes_off()
             midi.note_on(bass, velocity=80)
             midi.play_notes(chord, velocity=74)
@@ -101,14 +111,17 @@ def main() -> None:
     if audio_device is not None and audio_device.isdigit():
         audio_device = int(audio_device)
 
+    analyzer_mode = args.mode if args.mode in TRACKING_MODES else "strum_lock"
     analyzer = AudioAnalyzer(
         sample_rate=44100,
         noise_floor=args.gate,
         feedback_guard=args.feedback_guard,
         include_sevenths=args.sevenths,
-        tracking_mode=args.mode,
+        tracking_mode=analyzer_mode,
     )
-    accompanist = Accompanist(style=args.style)
+    accompanist = Accompanist(style=args.style, voice_leading=not args.no_voice_leading)
+    trader = RiffTrader(mode=args.mode) if args.mode in TRADE_MODES else None
+    looper = ChordLooper() if args.mode == "teach_loop" else None
 
     with MidiOutput(port_name=args.midi_port, dry_run=args.dry_run) as midi:
         midi.set_voice(args.voice)
@@ -121,40 +134,56 @@ def main() -> None:
         with stream_ctx as audio:
             initial = ChordDetection(None, None, None, 0.0, 0.0, False, None)
 
-            def step(chunk, sim_time: float | None = None) -> ChordDetection:
+            def step(chunk, sim_time: float | None = None) -> tuple[ChordDetection, str]:
+                now = time.monotonic() if sim_time is None else sim_time
+                last_trig = trader.last_trigger_time if trader else accompanist.last_trigger_time
                 det = analyzer.process_chunk(
                     chunk,
                     timestamp=sim_time,
                     active_midi_notes=midi.active_notes,
-                    last_piano_trigger_time=accompanist.last_trigger_time,
+                    last_piano_trigger_time=last_trig,
                 )
-                accompanist.update(det, midi, now=sim_time)
-                return det
+                if trader is not None:
+                    status = trader.update(det, midi, now=now)
+                elif looper is not None:
+                    status = looper.update(det, accompanist, midi, now=now)
+                else:
+                    accompanist.update(det, midi, now=now)
+                    status = f"Mode: {args.mode}"
+                return det, status
 
             try:
                 if args.no_ui:
-                    last_chord = None
+                    last_log = ""
                     if isinstance(audio, WavAudioStream):
                         sim_t = 0.0
                         for chunk in audio.chunks():
                             sim_t += len(chunk) / audio.sample_rate
-                            det = step(chunk, sim_time=sim_t if args.fast else None)
-                            if det.chord_name != last_chord:
-                                print(f"Chord: {det.chord_name} (conf={det.confidence:.2f}, bpm={det.bpm})")
-                                last_chord = det.chord_name
+                            det, status = step(chunk, sim_time=sim_t if args.fast else None)
+                            line = f"Chord: {det.chord_name} | {status}"
+                            if line != last_log:
+                                print(line)
+                                last_log = line
                     else:
                         while True:
                             chunk = audio.read_chunk()
                             if chunk is None:
                                 continue
-                            det = step(chunk)
-                            if det.chord_name != last_chord:
-                                print(f"Chord: {det.chord_name} (conf={det.confidence:.2f}, bpm={det.bpm})")
-                                last_chord = det.chord_name
+                            det, status = step(chunk)
+                            line = f"Chord: {det.chord_name} | {status}"
+                            if line != last_log:
+                                print(line)
+                                last_log = line
                 else:
                     with Live(
                         render_dashboard(
-                            initial, midi.active_notes, audio.device_name, midi.port_name, args.style, args.voice
+                            initial,
+                            midi.active_notes,
+                            audio.device_name,
+                            midi.port_name,
+                            args.style,
+                            args.voice,
+                            status_text=f"Mode: {args.mode}",
                         ),
                         console=console,
                         refresh_per_second=12,
@@ -163,7 +192,7 @@ def main() -> None:
                             sim_t = 0.0
                             for chunk in audio.chunks():
                                 sim_t += len(chunk) / audio.sample_rate
-                                det = step(chunk, sim_time=sim_t if args.fast else None)
+                                det, status = step(chunk, sim_time=sim_t if args.fast else None)
                                 live.update(
                                     render_dashboard(
                                         det,
@@ -172,6 +201,7 @@ def main() -> None:
                                         midi.port_name,
                                         args.style,
                                         args.voice,
+                                        status_text=status,
                                     )
                                 )
                         else:
@@ -179,7 +209,7 @@ def main() -> None:
                                 chunk = audio.read_chunk()
                                 if chunk is None:
                                     continue
-                                det = step(chunk)
+                                det, status = step(chunk)
                                 live.update(
                                     render_dashboard(
                                         det,
@@ -188,6 +218,7 @@ def main() -> None:
                                         midi.port_name,
                                         args.style,
                                         args.voice,
+                                        status_text=status,
                                     )
                                 )
             except KeyboardInterrupt:
