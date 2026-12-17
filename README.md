@@ -35,7 +35,7 @@ flowchart LR
 
 ### 3. Decoupled Lookahead Scheduler, Voice Leading & Interactive Modes (`accompanist.js`, `riff_trader.js`)
 * **Hardware-Synced Lookahead Clock:** Note playback is decoupled from the ~35 Hz analysis/UI loop via an independent `20 ms` scheduler (`55 ms` lookahead) driven by **`audioCtx.currentTime`** as the single master clock. Browser Synth notes schedule directly on `audioCtx.currentTime`, while Web MIDI timestamps convert freshly each tick (`performance.now() + (targetAudioTime - audioCtx.currentTime) * 1000`) so grooves stay tight with zero long-session drift.
-* **Smooth Voice Leading:** Picks the closest chord inversion around Middle C–E5 with bass wrapped into `G#2–G3`, then schedules rhythmic steps across 8 piano styles (`ballad`, `sustained`, `arpeggio`, `bass`, `reggae_skank`, `blues_shuffle`, `alberti`, `coldplay_pulse`).
+* **Smooth Voice Leading, Humanization & Smart Sustain (`CC 64`):** Picks the closest chord inversion around Middle C–E5 with bass wrapped into `G#2–G3`, adds subtle bottom-to-top chord micro-rolling and top-voice velocity dynamics, and drives syncopated MIDI Sustain Pedal (`CC 64`) that clears cleanly on every chord change (plus matching `~0.95s` piano resonance on the Browser Synth) across 8 piano styles (`ballad`, `sustained`, `arpeggio`, `bass`, `reggae_skank`, `blues_shuffle`, `alberti`, `coldplay_pulse`).
 * **Trade Riffs:** Records your monophonic guitar riff until you pause (`~0.45s`), skips FFT analysis while the piano answers back on the lookahead clock, and hands back to you when finished.
 * **Teach & Solo Looper:** Records 4 chords + BPM while you play, then automatically loops the backing track on the lookahead clock so you can solo freely.
 
