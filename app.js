@@ -1,5 +1,6 @@
 import { NOTE_NAMES, WebAudioAnalyzer } from "./analyzer.js";
 import { WebAccompanist, WebOutput, midiToNoteName } from "./accompanist.js";
+import { WebOneManBand } from "./band.js";
 import { WebChordLooper, WebRiffTrader } from "./riff_trader.js";
 
 const TRADE_MODES = new Set(["trade_mirror", "trade_harmony", "trade_answer"]);
@@ -91,6 +92,12 @@ let accompanist = new WebAccompanist(
   humanizeToggle.checked,
   sustainToggle.checked
 );
+let band = new WebOneManBand(
+  styleSelect.value,
+  voiceLeadingToggle.checked,
+  humanizeToggle.checked,
+  sustainToggle.checked
+);
 let trader = new WebRiffTrader("trade_mirror");
 let looper = new WebChordLooper(4, 4);
 let output = new WebOutput(null);
@@ -110,7 +117,7 @@ const prevActiveKeys = new Set();
 
 function syncSessionBarVisibility() {
   const mode = trackingModeSelect.value;
-  const isSpecial = TRADE_MODES.has(mode) || mode === "teach_loop";
+  const isSpecial = TRADE_MODES.has(mode) || mode === "teach_loop" || mode === "one_man_band";
   sessionBar.classList.toggle("hidden", !isSpecial);
   lockLoopBtn.classList.toggle("hidden", mode !== "teach_loop");
   if (TRADE_MODES.has(mode)) {
@@ -118,6 +125,9 @@ function syncSessionBarVisibility() {
     sessionText.textContent = prevSessionStr;
   } else if (mode === "teach_loop") {
     prevSessionStr = "TEACHING (0/4): Play 4 chords, or click Lock Loop Now";
+    sessionText.textContent = prevSessionStr;
+  } else if (mode === "one_man_band") {
+    prevSessionStr = "ONE MAN BAND — Strum a chord to bring in Keys, Acoustic Bass & Drums!";
     sessionText.textContent = prevSessionStr;
   }
 }
@@ -246,6 +256,13 @@ async function start() {
     sustainToggle.checked
   );
   accompanist.feedbackGuard = feedbackGuardToggle.checked;
+  band = new WebOneManBand(
+    styleSelect.value,
+    voiceLeadingToggle.checked,
+    humanizeToggle.checked,
+    sustainToggle.checked
+  );
+  band.feedbackGuard = feedbackGuardToggle.checked;
   trader = new WebRiffTrader(TRADE_MODES.has(trackingModeSelect.value) ? trackingModeSelect.value : "trade_mirror");
   looper = new WebChordLooper(4, 4);
 
@@ -267,6 +284,12 @@ async function start() {
 
     if (TRADE_MODES.has(mode)) {
       const s = trader.scheduleTick(output, nowSec);
+      if (s && s !== prevSessionStr) {
+        sessionText.textContent = s;
+        prevSessionStr = s;
+      }
+    } else if (mode === "one_man_band") {
+      const s = band.scheduleTick(output, nowSec);
       if (s && s !== prevSessionStr) {
         sessionText.textContent = s;
         prevSessionStr = s;
@@ -310,12 +333,22 @@ async function start() {
     } else {
       analyserNode.getFloatTimeDomainData(timeBuf);
       analyserNode.getFloatFrequencyData(freqDbBuf);
-      const lastTrig = TRADE_MODES.has(mode) ? trader.lastTriggerTime : accompanist.lastTriggerTime;
+      const lastTrig = TRADE_MODES.has(mode)
+        ? trader.lastTriggerTime
+        : mode === "one_man_band"
+          ? band.lastTriggerTime
+          : accompanist.lastTriggerTime;
       det = analyzer.processFrame(timeBuf, freqDbBuf, nowSec, output.activeNotes, lastTrig);
 
       if (TRADE_MODES.has(mode)) {
         trader.mode = mode;
         const s = trader.update(det, output, nowSec);
+        if (s !== prevSessionStr) {
+          sessionText.textContent = s;
+          prevSessionStr = s;
+        }
+      } else if (mode === "one_man_band") {
+        const s = band.update(det, output, nowSec);
         if (s !== prevSessionStr) {
           sessionText.textContent = s;
           prevSessionStr = s;
@@ -432,6 +465,7 @@ channelSelect.addEventListener("change", () => {
 });
 styleSelect.addEventListener("change", () => {
   accompanist.style = styleSelect.value;
+  band.style = styleSelect.value;
 });
 voiceSelect.addEventListener("change", () => {
   output.setVoice(voiceSelect.value);
@@ -455,6 +489,7 @@ trackingModeSelect.addEventListener("change", () => {
   const mode = trackingModeSelect.value;
   output.allNotesOff();
   accompanist.reset(output);
+  band.reset(output);
   trader.reset(output);
   looper.reset(accompanist, output);
   if (analyzer) {
@@ -467,16 +502,19 @@ voiceLeadingToggle.addEventListener("change", () => {
   const on = voiceLeadingToggle.checked;
   voiceLeadingLabel.textContent = on ? "On (closest chord shapes)" : "Off (root position)";
   accompanist.voiceLeading = on;
+  band.voiceLeading = on;
 });
 humanizeToggle.addEventListener("change", () => {
   const on = humanizeToggle.checked;
   humanizeLabel.textContent = on ? "On (natural micro-roll & touch)" : "Off (exact grid & flat velocity)";
   accompanist.humanize = on;
+  band.humanize = on;
 });
 sustainToggle.addEventListener("change", () => {
   const on = sustainToggle.checked;
   sustainLabel.textContent = on ? "On (clears cleanly per chord)" : "Off (dry piano notes)";
   accompanist.sustainPedal = on;
+  band.sustainPedal = on;
   if (!on) output.setSustain(false, 0);
 });
 feedbackGuardToggle.addEventListener("change", () => {
@@ -486,6 +524,7 @@ feedbackGuardToggle.addEventListener("change", () => {
     : "Off (recommended for headphones / interface)";
   if (analyzer) analyzer.feedbackGuard = on;
   accompanist.feedbackGuard = on;
+  band.feedbackGuard = on;
 });
 lockLoopBtn.addEventListener("click", () => {
   const nowSec = audioCtx ? audioCtx.currentTime : performance.now() / 1000;
@@ -495,6 +534,7 @@ lockLoopBtn.addEventListener("click", () => {
   }
 });
 resetSessionBtn.addEventListener("click", () => {
+  band.reset(output);
   trader.reset(output);
   looper.reset(accompanist, output);
   syncSessionBarVisibility();

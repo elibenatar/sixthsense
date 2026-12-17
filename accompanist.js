@@ -76,40 +76,72 @@ export class WebOutput {
   constructor(audioCtx) {
     this._audioCtx = null;
     this._synthBus = null;
+    this._drumBus = null;
+    this._noiseBuffer = null;
     this.midiPort = null;
     this.channel = 0;
-    this.sustainDown = false;
-    this.activeNotes = new Set();
-    this.synthVoices = new Map();
-    this._sustainedSynthVoices = new Set();
-    this._visualReleaseTimers = new Map();
+    this._channelNotes = new Map(); // ch -> Set<note>
+    this._channelSustain = new Map(); // ch -> bool
+    this._touchedChannels = new Set([0]);
+    this.synthVoices = new Map(); // `${ch}:${note}` -> { osc, gain }
+    this._sustainedSynthVoices = new Map(); // ch -> Set<voiceObj>
+    this._visualReleaseTimers = new Map(); // `${ch}:${note}` -> timerId
     if (audioCtx) this.setAudioContext(audioCtx);
+  }
+
+  get activeNotes() {
+    const out = new Set();
+    for (const [ch, notes] of this._channelNotes.entries()) {
+      if (ch === 9) continue; // Exclude Ch 10 drums from piano keyboard highlight
+      for (const n of notes) out.add(n);
+    }
+    return out;
+  }
+
+  get sustainDown() {
+    return Boolean(this._channelSustain.get(this.channel));
+  }
+
+  _resolveCh(ch) {
+    const c = ch === null || ch === undefined ? this.channel : Math.max(0, Math.min(15, Number(ch) | 0));
+    this._touchedChannels.add(c);
+    return c;
   }
 
   setAudioContext(audioCtx) {
     this._audioCtx = audioCtx;
     this._synthBus = null;
+    this._drumBus = null;
+    this._noiseBuffer = null;
     if (!audioCtx) return;
 
-    // Warm low-pass + limiter bus prevents clipping when 4-5 synth notes play together.
-    const filter = audioCtx.createBiquadFilter();
-    filter.type = "lowpass";
-    filter.frequency.value = 3200;
-
+    // Shared limiter + master gain for both synth keys/bass and synthesized drums.
     const comp = audioCtx.createDynamicsCompressor();
     comp.threshold.value = -14;
     comp.knee.value = 18;
     comp.ratio.value = 6;
-    comp.attack.value = 0.005;
+    comp.attack.value = 0.004;
     comp.release.value = 0.12;
 
     const master = audioCtx.createGain();
     master.gain.value = 0.85;
-
-    filter.connect(comp);
     comp.connect(master);
     master.connect(audioCtx.destination);
+
+    const filter = audioCtx.createBiquadFilter();
+    filter.type = "lowpass";
+    filter.frequency.value = 3200;
+    filter.connect(comp);
+
     this._synthBus = filter;
+    this._drumBus = comp;
+
+    // Pre-generate 0.5s white noise buffer for snare, hi-hat, and crash drums.
+    const len = Math.floor(audioCtx.sampleRate * 0.5);
+    const buf = audioCtx.createBuffer(1, len, audioCtx.sampleRate);
+    const data = buf.getChannelData(0);
+    for (let i = 0; i < len; i++) data[i] = Math.random() * 2 - 1;
+    this._noiseBuffer = buf;
   }
 
   setMidiPort(port) {
@@ -122,34 +154,35 @@ export class WebOutput {
     if (next === this.channel) return;
     this.allNotesOff();
     this.channel = next;
+    this._touchedChannels.add(next);
   }
 
-  setVoice(program) {
+  setVoice(program, channel = null) {
     if (program === "keep" || program === null || program === undefined || Number.isNaN(Number(program))) {
       return;
     }
+    const ch = this._resolveCh(channel);
     if (this.midiPort) {
-      this.midiPort.send([0xc0 | this.channel, Number(program) & 0x7f]);
+      this.midiPort.send([0xc0 | ch, Number(program) & 0x7f]);
     }
   }
 
-  /**
-   * MIDI Sustain Pedal (CC 64) + matching Browser Synth damper behavior.
-   */
-  setSustain(down, offsetSec = 0) {
+  setSustain(down, offsetSec = 0, channel = null) {
+    const ch = this._resolveCh(channel);
     const off = Math.max(0, offsetSec);
     const next = Boolean(down);
-    this.sustainDown = next;
+    this._channelSustain.set(ch, next);
 
     if (this.midiPort) {
       const ts = performance.now() + off * 1000;
-      this.midiPort.send([0xb0 | this.channel, 64, next ? 127 : 0], ts);
+      this.midiPort.send([0xb0 | ch, 64, next ? 127 : 0], ts);
       return;
     }
 
-    if (!next && this._audioCtx && this._sustainedSynthVoices.size > 0) {
+    const sustained = this._sustainedSynthVoices.get(ch);
+    if (!next && this._audioCtx && sustained && sustained.size > 0) {
       const when = this._audioCtx.currentTime + off;
-      for (const voice of this._sustainedSynthVoices) {
+      for (const voice of sustained) {
         try {
           voice.gain.gain.cancelScheduledValues(when);
           voice.gain.gain.setValueAtTime(Math.max(0.001, voice.gain.gain.value), when);
@@ -159,88 +192,202 @@ export class WebOutput {
           // Already stopped
         }
       }
-      this._sustainedSynthVoices.clear();
+      sustained.clear();
     }
   }
 
-  _clearVisualTimer(note) {
-    const tid = this._visualReleaseTimers.get(note);
+  _clearVisualTimer(key) {
+    const tid = this._visualReleaseTimers.get(key);
     if (tid !== undefined) {
       clearTimeout(tid);
-      this._visualReleaseTimers.delete(note);
+      this._visualReleaseTimers.delete(key);
     }
   }
 
-  /**
-   * Schedule a note on at `offsetSec` seconds in the future using hardware-accurate timestamps:
-   * - Web MIDI: MIDIOutput.send(bytes, performance.now() + offsetSec * 1000)
-   * - Browser Synth: audioCtx.currentTime + offsetSec
-   */
-  noteOn(note, velocity = 80, offsetSec = 0) {
-    const off = Math.max(0, offsetSec);
-    this._clearVisualTimer(note);
-    if (this.activeNotes.has(note)) {
-      this.noteOff(note, off);
+  _playSynthDrum(note, velocity, when) {
+    if (!this._audioCtx || !this._drumBus) return;
+    const ctx = this._audioCtx;
+    const velGain = (velocity / 127) * 0.42;
+
+    if (note === 36) {
+      // Punchy Kick Drum
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc.type = "sine";
+      osc.frequency.setValueAtTime(135, when);
+      osc.frequency.exponentialRampToValueAtTime(42, when + 0.11);
+      gain.gain.setValueAtTime(velGain * 1.15, when);
+      gain.gain.exponentialRampToValueAtTime(0.001, when + 0.22);
+      osc.connect(gain);
+      gain.connect(this._drumBus);
+      osc.onended = () => {
+        osc.disconnect();
+        gain.disconnect();
+      };
+      osc.start(when);
+      osc.stop(when + 0.23);
+      return;
     }
-    this.activeNotes.add(note);
+
+    if (note === 38 && this._noiseBuffer) {
+      // Snare Drum (bandpass noise + body tone)
+      const noise = ctx.createBufferSource();
+      noise.buffer = this._noiseBuffer;
+      const bp = ctx.createBiquadFilter();
+      bp.type = "bandpass";
+      bp.frequency.value = 1800;
+      const nGain = ctx.createGain();
+      nGain.gain.setValueAtTime(velGain * 0.7, when);
+      nGain.gain.exponentialRampToValueAtTime(0.001, when + 0.14);
+      noise.connect(bp);
+      bp.connect(nGain);
+      nGain.connect(this._drumBus);
+      noise.onended = () => {
+        noise.disconnect();
+        bp.disconnect();
+        nGain.disconnect();
+      };
+      noise.start(when);
+      noise.stop(when + 0.15);
+
+      const body = ctx.createOscillator();
+      const bGain = ctx.createGain();
+      body.type = "triangle";
+      body.frequency.setValueAtTime(185, when);
+      body.frequency.exponentialRampToValueAtTime(110, when + 0.06);
+      bGain.gain.setValueAtTime(velGain * 0.45, when);
+      bGain.gain.exponentialRampToValueAtTime(0.001, when + 0.09);
+      body.connect(bGain);
+      bGain.connect(this._drumBus);
+      body.onended = () => {
+        body.disconnect();
+        bGain.disconnect();
+      };
+      body.start(when);
+      body.stop(when + 0.1);
+      return;
+    }
+
+    if (this._noiseBuffer) {
+      // Hi-Hat (42 closed, 46 open) or Crash (49)
+      const isCrash = note === 49;
+      const isOpen = note === 46;
+      const dur = isCrash ? 0.45 : isOpen ? 0.19 : 0.04;
+      const noise = ctx.createBufferSource();
+      noise.buffer = this._noiseBuffer;
+      const hp = ctx.createBiquadFilter();
+      hp.type = "highpass";
+      hp.frequency.value = isCrash ? 4500 : 7200;
+      const gain = ctx.createGain();
+      gain.gain.setValueAtTime(velGain * (isCrash ? 0.42 : 0.28), when);
+      gain.gain.exponentialRampToValueAtTime(0.001, when + dur);
+      noise.connect(hp);
+      hp.connect(gain);
+      gain.connect(this._drumBus);
+      noise.onended = () => {
+        noise.disconnect();
+        hp.disconnect();
+        gain.disconnect();
+      };
+      noise.start(when);
+      noise.stop(when + dur + 0.01);
+    }
+  }
+
+  noteOn(note, velocity = 80, offsetSec = 0, channel = null) {
+    const ch = this._resolveCh(channel);
+    const off = Math.max(0, offsetSec);
+    const key = `${ch}:${note}`;
+    this._clearVisualTimer(key);
+
+    let set = this._channelNotes.get(ch);
+    if (!set) {
+      set = new Set();
+      this._channelNotes.set(ch, set);
+    }
+    if (set.has(note)) {
+      this.noteOff(note, off, ch);
+    }
+    set.add(note);
 
     if (this.midiPort) {
       const ts = performance.now() + off * 1000;
-      this.midiPort.send([0x90 | this.channel, note & 0x7f, velocity & 0x7f], ts);
+      this.midiPort.send([0x90 | ch, note & 0x7f, velocity & 0x7f], ts);
       return;
     }
 
     if (!this._audioCtx || !this._synthBus) return;
     const when = this._audioCtx.currentTime + off;
+
+    // Built-in Web Audio Drum Kit on Channel 10 (index 9)!
+    if (ch === 9) {
+      this._playSynthDrum(note, velocity, when);
+      return;
+    }
+
     const freq = 440 * Math.pow(2, (note - 69) / 12);
     const osc = this._audioCtx.createOscillator();
     const gain = this._audioCtx.createGain();
-    osc.type = "triangle";
+    const isBassChannel = ch !== this.channel;
+    osc.type = isBassChannel ? "sine" : "triangle";
     osc.frequency.setValueAtTime(freq, when);
 
-    const amp = (velocity / 127) * 0.14;
+    const amp = (velocity / 127) * (isBassChannel ? 0.24 : 0.14);
     gain.gain.setValueAtTime(0.001, when);
-    gain.gain.exponentialRampToValueAtTime(amp, when + 0.018);
-    gain.gain.exponentialRampToValueAtTime(amp * 0.55, when + 0.35);
+    gain.gain.exponentialRampToValueAtTime(amp, when + 0.016);
+    gain.gain.exponentialRampToValueAtTime(amp * (isBassChannel ? 0.45 : 0.55), when + 0.35);
 
     osc.connect(gain);
     gain.connect(this._synthBus);
     const voiceObj = { osc, gain };
     osc.onended = () => {
-      this._sustainedSynthVoices.delete(voiceObj);
+      const sust = this._sustainedSynthVoices.get(ch);
+      if (sust) sust.delete(voiceObj);
       osc.disconnect();
       gain.disconnect();
     };
     osc.start(when);
-    this.synthVoices.set(note, voiceObj);
+    this.synthVoices.set(key, voiceObj);
   }
 
-  noteOff(note, offsetSec = 0) {
+  noteOff(note, offsetSec = 0, channel = null) {
+    const ch = this._resolveCh(channel);
     const off = Math.max(0, offsetSec);
-    this._clearVisualTimer(note);
-    if (off <= 0.008) {
-      this.activeNotes.delete(note);
-    } else {
-      const tid = setTimeout(() => {
-        this.activeNotes.delete(note);
-        this._visualReleaseTimers.delete(note);
-      }, off * 1000);
-      this._visualReleaseTimers.set(note, tid);
+    const key = `${ch}:${note}`;
+    this._clearVisualTimer(key);
+
+    const set = this._channelNotes.get(ch);
+    if (set) {
+      if (off <= 0.008) {
+        set.delete(note);
+      } else {
+        const tid = setTimeout(() => {
+          set.delete(note);
+          this._visualReleaseTimers.delete(key);
+        }, off * 1000);
+        this._visualReleaseTimers.set(key, tid);
+      }
     }
 
     if (this.midiPort) {
       const ts = performance.now() + off * 1000;
-      this.midiPort.send([0x80 | this.channel, note & 0x7f, 0], ts);
+      this.midiPort.send([0x80 | ch, note & 0x7f, 0], ts);
       return;
     }
 
-    const voice = this.synthVoices.get(note);
+    if (ch === 9) return; // Synthesized drums are one-shot envelopes
+
+    const voice = this.synthVoices.get(key);
     if (voice && this._audioCtx) {
       const when = this._audioCtx.currentTime + off;
-      this.synthVoices.delete(note);
-      if (this.sustainDown) {
-        // Lush sustain-pedal bloom on Browser Synth until pedal lifts or natural decay completes.
-        this._sustainedSynthVoices.add(voice);
+      this.synthVoices.delete(key);
+      if (this._channelSustain.get(ch)) {
+        let sust = this._sustainedSynthVoices.get(ch);
+        if (!sust) {
+          sust = new Set();
+          this._sustainedSynthVoices.set(ch, sust);
+        }
+        sust.add(voice);
         voice.gain.gain.cancelScheduledValues(when);
         voice.gain.gain.setValueAtTime(Math.max(0.001, voice.gain.gain.value), when);
         voice.gain.gain.exponentialRampToValueAtTime(0.0001, when + 0.95);
@@ -262,24 +409,36 @@ export class WebOutput {
     }
   }
 
-  playNotes(notes, velocity = 80, offsetSec = 0, velocities = null, rollSec = 0) {
+  playNotes(notes, velocity = 80, offsetSec = 0, velocities = null, rollSec = 0, channel = null) {
     for (let i = 0; i < notes.length; i++) {
       const vel = velocities ? velocities[i] : velocity;
-      this.noteOn(notes[i], vel, offsetSec + i * rollSec);
+      this.noteOn(notes[i], vel, offsetSec + i * rollSec, channel);
     }
   }
 
-  releaseActiveNotes(offsetSec = 0) {
-    for (const n of [...this.activeNotes]) this.noteOff(n, offsetSec);
+  releaseActiveNotes(offsetSec = 0, channel = null) {
+    if (channel !== null && channel !== undefined) {
+      const ch = this._resolveCh(channel);
+      const set = this._channelNotes.get(ch);
+      if (set) {
+        for (const n of [...set]) this.noteOff(n, offsetSec, ch);
+      }
+      return;
+    }
+    for (const [ch, set] of this._channelNotes.entries()) {
+      for (const n of [...set]) this.noteOff(n, offsetSec, ch);
+    }
   }
 
   allNotesOff() {
     for (const tid of this._visualReleaseTimers.values()) clearTimeout(tid);
     this._visualReleaseTimers.clear();
-    this.setSustain(false, 0);
-    for (const n of [...this.activeNotes]) this.noteOff(n, 0);
-    if (this.midiPort) {
-      this.midiPort.send([0xb0 | this.channel, 123, 0]);
+    for (const ch of [...this._touchedChannels]) {
+      this.setSustain(false, 0, ch);
+      this.releaseActiveNotes(0, ch);
+      if (this.midiPort) {
+        this.midiPort.send([0xb0 | ch, 123, 0]);
+      }
     }
   }
 }
@@ -292,7 +451,7 @@ export class WebAccompanist {
     this.sustainPedal = sustainPedal;
     this.defaultBpm = 90;
     this.silenceTimeout = 1.4;
-    this.lookaheadSec = 0.055; // Short 55ms lookahead for tight grooves + instant chord changes
+    this.lookaheadSec = 0.055;
     this.feedbackGuard = true;
 
     this.currentChord = null;
@@ -436,7 +595,6 @@ export class WebAccompanist {
     if (!useSustain) {
       if (output.sustainDown) output.setSustain(false, offsetSec);
     } else if (isNewChord) {
-      // Syncopated legato pedaling: clear old resonance right before new chord, then press down 25ms later.
       output.setSustain(false, offsetSec);
     }
 

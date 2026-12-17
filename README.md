@@ -62,6 +62,7 @@ flowchart LR
 | **Chord Accompaniment** | `Strum-Lock` *(Default)* | Samples across `65–115 ms` after each strum (picking the highest-confidence chord), then locks steady until your next strum. |
 | **Chord Accompaniment** | `Individual Notes` | Blocks strum triggers and uses a longer smoothing window for fingerpicking and arpeggios. |
 | **Chord Accompaniment** | `Continuous Chords` | Continuously updates chords with time-based hold and hysteresis. |
+| **Full Backing Band** | `One Man Band` | Drives 3 instruments at once synced to your guitar: **Keys** (Ch 1), **Acoustic Bass** (Ch 2), and **Drums** (Ch 10 — kick/snare/hi-hat/crash, plus built-in Web Audio drums & bass when using Browser Synth). |
 | **Trade Riffs** | `Mirror Echo` | Play a short guitar riff and pause (`~0.45s`)—the piano echoes your exact riff back. |
 | **Trade Riffs** | `Harmony (+3rd)` | Answers your riff harmonized a diatonic 3rd above. |
 | **Trade Riffs** | `Pentatonic Answer` | Detects your riff's key and plays a 5-note minor-pentatonic response phrase back. |
