@@ -1,0 +1,90 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>SixthSense — Live Guitar-to-Piano</title>
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <main class="studio">
+    <header class="header">
+      <div>
+        <h1>SixthSense <span class="badge">Web</span></h1>
+        <p class="subtitle">Real-time guitar-to-piano accompaniment in your browser (Web Audio + Web MIDI)</p>
+      </div>
+      <button id="toggleBtn" class="btn-primary">Start Listening</button>
+    </header>
+
+    <section class="controls-grid">
+      <label class="field">
+        <span>Audio Input (Mic / Interface)</span>
+        <select id="audioSelect">
+          <option value="">Default Microphone</option>
+        </select>
+      </label>
+
+      <label class="field">
+        <span>MIDI Output</span>
+        <select id="midiSelect">
+          <option value="synth">Browser Synth (Speakers / Headphones)</option>
+        </select>
+      </label>
+
+      <label class="field">
+        <span>Style</span>
+        <select id="styleSelect">
+          <option value="ballad" selected>Ballad</option>
+          <option value="sustained">Sustained</option>
+          <option value="arpeggio">Arpeggio</option>
+          <option value="bass">Bass</option>
+        </select>
+      </label>
+
+      <label class="field">
+        <span>Voice</span>
+        <select id="voiceSelect">
+          <option value="0" selected>Acoustic Piano</option>
+          <option value="1">Bright Piano</option>
+          <option value="4">Electric Piano</option>
+          <option value="16">Organ</option>
+          <option value="48">Strings</option>
+          <option value="88">Warm Pad</option>
+        </select>
+      </label>
+    </section>
+
+    <section class="readout-grid">
+      <div class="card chord-card">
+        <div class="card-label">Detected Chord</div>
+        <div class="chord-row">
+          <span id="chordDisplay" class="chord-value">---</span>
+          <span id="strumBadge" class="strum-badge hidden">STRUM</span>
+        </div>
+        <div class="meter-label">Confidence: <span id="confText">0%</span></div>
+        <div class="meter-track"><div id="confBar" class="meter-fill cyan"></div></div>
+      </div>
+
+      <div class="card tempo-card">
+        <div class="card-label">Tempo &amp; Input</div>
+        <div id="bpmDisplay" class="bpm-value">--- BPM</div>
+        <div class="meter-label">Input Level</div>
+        <div class="meter-track"><div id="levelBar" class="meter-fill green"></div></div>
+        <div class="notes-line">Piano Notes: <span id="notesDisplay">(silent)</span></div>
+      </div>
+    </section>
+
+    <section class="card piano-card">
+      <div class="card-label">Live Piano Keys (G2 – B4)</div>
+      <div id="pianoKeyboard" class="piano"></div>
+    </section>
+
+    <footer class="footer">
+      <span id="statusText">Ready. Use Chrome or Edge for Web MIDI (Casio CT-S100), or use Browser Synth.</span>
+      <a href="https://github.com/elibenatar/sixthsense" target="_blank" rel="noopener">GitHub Repo</a>
+    </footer>
+  </main>
+
+  <script type="module" src="app.js"></script>
+</body>
+</html>
