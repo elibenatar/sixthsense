@@ -45,7 +45,8 @@ Translates detected chords into **voice-led**, **humanized** piano inversions (w
 | `alberti` | Rolling `Root → 5th → 3rd → 5th` pop/classical eighth-note pattern. |
 | `coldplay_pulse` | Driving eighth-note chord pulses with dynamic accents on beats 1 and 3. |
 
-**Interactive Jam Modes (`--mode`):**
+**Interactive Jam Modes (`--mode` & Song-Sheet Teleprompter):**
+* **Song-Sheet Teleprompter (`--preset`, `--song`, `--song-file`):** Launches a dedicated music-stand dashboard (`PREVIOUS | CURRENT CHORD | NEXT UP ->`) loaded with a chord chart. SixthSense listens to your guitar **only** to decide whether you are still on the current bar or have moved to the next chord—so it advances bar-by-bar at your exact speed and **never plays a wrong chord**, with full Solo Piano or One Man Band accompaniment.
 * **One Man Band (`one_man_band`):** Drives 3 instruments simultaneously on your keyboard — **Keys/Chords** (Ch 1), **Acoustic Bass** (Ch 2), and **Drums** (Ch 10: kick on 1 & 3, snare on 2 & 4, hi-hat on 8ths, plus reggae one-drop / blues shuffle / rock variations synced to your style!).
 * **Call-and-Response Trade Riffs (`trade_mirror`, `trade_harmony`, `trade_answer`):** Play a short guitar riff and pause (~0.45s)—SixthSense hands off to the piano to echo it back, harmonize it a 3rd above, or answer with a minor-pentatonic phrase.
 * **Teach & Solo Looper (`teach_loop`):** Strum 4 chords to teach the progression + tempo, then solo freely on guitar while the keyboard loops your backing track.
@@ -88,6 +89,10 @@ python -m src.main --test-midi
 # Start live guitar-to-piano accompaniment
 python -m src.main --style ballad --voice piano
 
+# Start the dedicated Song-Sheet Smart Teleprompter with a built-in song or custom chart
+python -m src.main --preset let_it_be
+python -m src.main --song "C G Am F | C G F C" --mode one_man_band
+
 # Test offline with a .wav recording (no MIDI keyboard needed with --dry-run)
 python -m src.main --wav path\to\guitar.wav --dry-run
 ```
@@ -113,12 +118,16 @@ python -m src.main --wav path\to\guitar.wav --dry-run
 | `--no-humanize` | `False` | Disable chord micro-roll and velocity humanization. |
 | `--no-sustain` | `False` | Disable automatic MIDI Sustain Pedal (`CC 64`). |
 | `--dynamic-energy` | `False` | Enable Dynamic Energy Following (soft Verse strings -> normal Build -> loud Chorus `coldplay_pulse` + octaves). |
+| `--preset KEY` | `None` | Launch dedicated **Song-Sheet Teleprompter** with a starter song (`let_it_be`, `knockin`, `zombie`, `wagon_wheel`, `rising_sun`, `blues_e`). |
+| `--song CHART` | `None` | Launch dedicated **Song-Sheet Teleprompter** with an inline chord chart (e.g. `"C G Am F | C G F C"`). |
+| `--song-file PATH` | `None` | Launch dedicated **Song-Sheet Teleprompter** from a `.txt` chord-chart file. |
 | `--dry-run` | `False` | Run without opening a physical MIDI output port. |
 | `--no-ui` | `False` | Print plain text updates instead of the Rich terminal dashboard. |
 
 ### Live Keyboard Shortcuts (While Running)
 Press single keys anytime in the terminal without restarting:
-`[M]` Mode · `[S]` Style · `[V]` Voice · `[C]` MIDI Channel · `[P]` MIDI Port · `[G]` Mic Gate · `[E]` Dynamic Energy · `[F]` Feedback Guard · `[L]` Voice Leading · `[H]` Humanize · `[U]` Sustain CC64 · `[7]` +7ths · `[K]` Lock Loop · `[R]` Reset · `[Q]` Quit
+* **Free Jam:** `[M]` Mode · `[S]` Style · `[V]` Voice · `[C]` MIDI Channel · `[P]` MIDI Port · `[G]` Mic Gate · `[E]` Dynamic Energy · `[F]` Feedback Guard · `[L]` Voice Leading · `[H]` Humanize · `[U]` Sustain CC64 · `[7]` +7ths · `[K]` Lock Loop · `[R]` Reset · `[Q]` Quit
+* **Song-Sheet Teleprompter:** `[N]` Next Chord · `[B]` Previous Chord · `[O]` Toggle Solo Piano / One Man Band · `[S]` Style · `[V]` Voice · `[C]` MIDI Channel · `[R]` Restart Song · `[Q]` Quit
 
 ---
 
@@ -128,4 +137,4 @@ Press single keys anytime in the terminal without restarting:
 python -m unittest discover -s tests -v
 ```
 
-Tests verify MIDI helpers, chord detection, feedback guard, time-based hysteresis, strum-lock/individual modes, smooth voice leading, all 8 accompaniment styles, all 3 Trade Riffs modes, and the 4-chord looper.
+Tests verify MIDI helpers, chord detection, feedback guard, time-based hysteresis, strum-lock/individual modes, smooth voice leading, humanization, sustain CC 64, One Man Band, Dynamic Energy Following, Song-Sheet Smart Teleprompter tracking, all 8 accompaniment styles, all 3 Trade Riffs modes, and the 4-chord looper.

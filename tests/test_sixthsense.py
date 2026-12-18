@@ -10,6 +10,7 @@ from src.analyzer import AudioAnalyzer, ChordDetection
 from src.band import DRUM_CH, KICK, SNARE, OneManBand
 from src.midi_out import MidiOutput, find_casio_port, midi_to_note_name
 from src.riff_trader import TRADE_MODES, ChordLooper, RiffTrader
+from src.song_sheet import PRESET_SONGS, SongTeleprompter, parse_chart
 
 
 def _synthesize_chord(midi_notes: list[int], duration_s: float = 0.4, sr: int = 44100) -> np.ndarray:
@@ -403,6 +404,47 @@ class TestSixthSense(unittest.TestCase):
             self.assertEqual(acc.energy_tier, "chorus")
             self.assertEqual(acc.effective_style, "coldplay_pulse")
             self.assertIn(72, midi.active_notes)  # Octave C5 added above C4-E4-G4
+
+    def test_song_sheet_parser_and_smart_teleprompter_sync(self) -> None:
+        slots = parse_chart("[Verse] C G Am F | Bb F#m E7")
+        self.assertEqual([s.label for s in slots], ["C", "G", "Am", "F", "Bb", "F#m", "E7"])
+        self.assertEqual(slots[4].root, 10)  # Bb -> A# (10)
+        self.assertEqual(slots[5].root, 6)   # F#m -> F# (6)
+        self.assertEqual(slots[5].quality, "min")
+        self.assertEqual(slots[6].quality, "7")
+
+        # Every built-in preset parses cleanly.
+        for key, preset in PRESET_SONGS.items():
+            self.assertGreaterEqual(len(parse_chart(preset.chart)), 4, f"Preset {key} failed to parse")
+
+        # Binary current-vs-next tracking: starts on C, ignores wrong out-of-song F#m, advances cleanly to G!
+        tp = SongTeleprompter(parse_chart("C G Am F"), title="Let It Be", bpm=80.0, min_hold_sec=0.3)
+        c_chroma = (1.0, 0.0, 0.0, 0.0, 0.9, 0.0, 0.0, 0.9, 0.0, 0.0, 0.0, 0.0)
+        g_chroma = (0.0, 0.0, 0.9, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.9)
+        fsharp_min_chroma = (0.0, 0.9, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.9, 0.0, 0.0)
+
+        det_start, _ = tp.update(ChordDetection("C", 0, "maj", 0.9, 0.1, True, 80.0, chroma=c_chroma), now=1.0)
+        self.assertEqual(tp.index, 0)
+        self.assertEqual(det_start.chord_name, "C")
+
+        # Random out-of-song F#m noise must NEVER play F#m — stays locked on C!
+        det_noise, _ = tp.update(ChordDetection("F#m", 6, "min", 0.9, 0.1, True, 80.0, chroma=fsharp_min_chroma), now=1.6)
+        self.assertEqual(tp.index, 0)
+        self.assertEqual(det_noise.chord_name, "C")
+
+        # Playing G cleanly advances to slot 1 ('G')!
+        tp.update(ChordDetection("G", 7, "maj", 0.9, 0.1, False, 80.0, chroma=g_chroma), now=1.8)
+        det_g, _ = tp.update(ChordDetection("G", 7, "maj", 0.9, 0.1, False, 80.0, chroma=g_chroma), now=1.9)
+        self.assertEqual(tp.index, 1)
+        self.assertEqual(det_g.chord_name, "G")
+
+        # Manual step & restart work cleanly.
+        tp.step_next(now=2.0)
+        self.assertEqual(tp.index, 2)
+        tp.step_prev(now=2.1)
+        self.assertEqual(tp.index, 1)
+        tp.restart(now=2.2)
+        self.assertEqual(tp.index, -1)
 
 
 if __name__ == "__main__":

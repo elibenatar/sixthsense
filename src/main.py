@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+from pathlib import Path
 import sys
 import time
 
@@ -13,9 +14,10 @@ from src.accompanist import STYLES, Accompanist, build_voicing
 from src.analyzer import TRACKING_MODES, AudioAnalyzer, ChordDetection
 from src.audio_in import LiveAudioStream, WavAudioStream, list_audio_inputs
 from src.band import OneManBand
-from src.dashboard import render_dashboard
+from src.dashboard import render_dashboard, render_teleprompter
 from src.midi_out import VOICES, MidiOutput, find_casio_port, list_midi_outputs, midi_to_note_name
 from src.riff_trader import TRADE_MODES, ChordLooper, RiffTrader
+from src.song_sheet import PRESET_SONGS, SongTeleprompter, parse_chart
 
 try:
     import msvcrt
@@ -253,6 +255,24 @@ def _parse_args() -> argparse.Namespace:
         action="store_true",
         help="Enable Dynamic Energy Following (soft Verse -> normal Build -> loud Chorus with octaves).",
     )
+    parser.add_argument(
+        "--preset",
+        choices=tuple(PRESET_SONGS.keys()),
+        default=None,
+        help="Launch Song-Sheet Teleprompter with a built-in starter song.",
+    )
+    parser.add_argument(
+        "--song",
+        type=str,
+        default=None,
+        help="Launch Song-Sheet Teleprompter with a custom chord chart (e.g. 'C G Am F | C G F C').",
+    )
+    parser.add_argument(
+        "--song-file",
+        type=str,
+        default=None,
+        help="Launch Song-Sheet Teleprompter from a text file containing chords.",
+    )
     parser.add_argument("--no-ui", action="store_true", help="Disable the Rich live dashboard and print plain logs.")
     return parser.parse_args()
 
@@ -293,6 +313,179 @@ def _run_midi_test(console: Console, midi_port: str | None, channel: int, voice:
     console.print("[green]MIDI test complete.[/green]")
 
 
+def _run_teleprompter_mode(args: argparse.Namespace, console: Console, audio_device: int | str | None, channel_idx: int) -> None:
+    """Run dedicated Song-Sheet / Chord-Chart Sync Teleprompter mode."""
+    title = "Custom Chart"
+    bpm = 84.0
+    style = args.style
+    if args.preset:
+        preset = PRESET_SONGS[args.preset]
+        title = f"{preset.title} — {preset.artist}"
+        bpm = preset.bpm
+        if style == "ballad":
+            style = preset.style
+        slots = parse_chart(preset.chart)
+    elif args.song_file:
+        p = Path(args.song_file)
+        title = p.stem
+        slots = parse_chart(p.read_text(encoding="utf-8"))
+    else:
+        slots = parse_chart(args.song or "")
+
+    if not slots:
+        console.print("[red]Error: No valid chords found in chart.[/red]")
+        return
+
+    teleprompter = SongTeleprompter(slots=slots, title=title, bpm=bpm, loop_song=True)
+    use_band = args.mode == "one_man_band"
+    style_idx = STYLES.index(style) if style in STYLES else 1
+    voice_idx = VOICE_KEYS.index(args.voice) if args.voice in VOICE_KEYS else 1
+
+    accompanist = Accompanist(
+        style=STYLES[style_idx],
+        default_bpm=bpm,
+        voice_leading=not args.no_voice_leading,
+        humanize=not args.no_humanize,
+        sustain_pedal=not args.no_sustain,
+        dynamic_energy=args.dynamic_energy,
+        base_voice=VOICE_KEYS[voice_idx],
+    )
+    band = OneManBand(
+        style=STYLES[style_idx],
+        default_bpm=bpm,
+        voice_leading=not args.no_voice_leading,
+        humanize=not args.no_humanize,
+        sustain_pedal=not args.no_sustain,
+        dynamic_energy=args.dynamic_energy,
+        base_voice=VOICE_KEYS[voice_idx],
+    )
+
+    with MidiOutput(port_name=args.midi_port, channel=channel_idx, dry_run=args.dry_run) as midi:
+        midi.set_voice(VOICE_KEYS[voice_idx])
+        stream_ctx = (
+            WavAudioStream(args.wav, sample_rate=44100, block_size=1024, realtime=not args.fast)
+            if args.wav
+            else LiveAudioStream(device=audio_device, sample_rate=None, block_size=1024)
+        )
+        with stream_ctx as audio:
+            analyzer = AudioAnalyzer(
+                sample_rate=audio.sample_rate,
+                noise_floor=args.gate,
+                feedback_guard=args.feedback_guard,
+                include_sevenths=True,
+                tracking_mode="continuous",
+            )
+            should_quit = False
+            ch_cur = channel_idx
+
+            def handle_tp_key(key: str, now: float) -> None:
+                nonlocal should_quit, use_band, style_idx, voice_idx, ch_cur
+                k = key.lower()
+                if k == "q":
+                    should_quit = True
+                elif k == "n":
+                    teleprompter.step_next(now)
+                elif k == "b":
+                    teleprompter.step_prev(now)
+                elif k == "r":
+                    teleprompter.restart(now)
+                    accompanist.reset(midi)
+                    band.reset(midi)
+                elif k == "o":
+                    use_band = not use_band
+                    accompanist.reset(midi)
+                    band.reset(midi)
+                elif k == "s":
+                    style_idx = (style_idx + 1) % len(STYLES)
+                    accompanist.style = STYLES[style_idx]
+                    band.style = STYLES[style_idx]
+                elif k == "v":
+                    voice_idx = (voice_idx + 1) % len(VOICE_KEYS)
+                    accompanist.base_voice = VOICE_KEYS[voice_idx]
+                    band.base_voice = VOICE_KEYS[voice_idx]
+                    midi.set_voice(VOICE_KEYS[voice_idx])
+                elif k == "c":
+                    ch_cur = (ch_cur + 1) % 16
+                    midi.set_channel(ch_cur)
+                    midi.set_voice(VOICE_KEYS[voice_idx])
+
+            def step(chunk, sim_time: float | None = None) -> tuple[ChordDetection, str]:
+                now = time.monotonic() if sim_time is None else sim_time
+                key = _poll_keypress()
+                if key:
+                    handle_tp_key(key, now)
+                last_trig = band.last_trigger_time if use_band else accompanist.last_trigger_time
+                raw_det = analyzer.process_chunk(
+                    chunk,
+                    timestamp=now,
+                    active_midi_notes=midi.active_notes,
+                    last_piano_trigger_time=last_trig,
+                )
+                chart_det, status = teleprompter.update(raw_det, now)
+                if use_band:
+                    band.update(chart_det, midi, now=now)
+                else:
+                    accompanist.update(chart_det, midi, now=now)
+                return chart_det, status
+
+            initial = ChordDetection(None, None, None, 0.0, 0.0, False, bpm)
+            try:
+                if args.no_ui:
+                    last_log = ""
+                    if isinstance(audio, WavAudioStream):
+                        sim_t = 0.0
+                        for chunk in audio.chunks():
+                            sim_t += len(chunk) / audio.sample_rate
+                            _, status = step(chunk, sim_time=sim_t if args.fast else None)
+                            if should_quit:
+                                break
+                            if status != last_log:
+                                print(status)
+                                last_log = status
+                    else:
+                        while not should_quit:
+                            chunk = audio.read_chunk()
+                            if chunk is None:
+                                continue
+                            _, status = step(chunk)
+                            if status != last_log:
+                                print(status)
+                                last_log = status
+                else:
+                    def render(det: ChordDetection, status: str):
+                        return render_teleprompter(
+                            teleprompter,
+                            det,
+                            midi.active_notes,
+                            audio.device_name,
+                            midi.port_name,
+                            STYLES[style_idx],
+                            VOICE_KEYS[voice_idx],
+                            use_band=use_band,
+                            channel=ch_cur + 1,
+                            status_text=status,
+                        )
+
+                    with Live(render(initial, f"READY: Play [{slots[0].label}] to start"), console=console, refresh_per_second=12) as live:
+                        if isinstance(audio, WavAudioStream):
+                            sim_t = 0.0
+                            for chunk in audio.chunks():
+                                sim_t += len(chunk) / audio.sample_rate
+                                det, status = step(chunk, sim_time=sim_t if args.fast else None)
+                                if should_quit:
+                                    break
+                                live.update(render(det, status))
+                        else:
+                            while not should_quit:
+                                chunk = audio.read_chunk()
+                                if chunk is None:
+                                    continue
+                                det, status = step(chunk)
+                                live.update(render(det, status))
+            except KeyboardInterrupt:
+                pass
+
+
 def main() -> None:
     """Run SixthSense."""
     args = _parse_args()
@@ -311,6 +504,10 @@ def main() -> None:
     audio_device: int | str | None = args.audio_device
     if audio_device is not None and audio_device.isdigit():
         audio_device = int(audio_device)
+
+    if args.preset or args.song or args.song_file:
+        _run_teleprompter_mode(args, console, audio_device, channel_idx)
+        return
 
     analyzer_mode = args.mode if args.mode in TRACKING_MODES else "strum_lock"
     accompanist = Accompanist(

@@ -147,3 +147,115 @@ def render_dashboard(
         border_style="bright_blue",
         padding=(1, 2),
     )
+
+
+def render_teleprompter(
+    teleprompter,
+    detection: ChordDetection,
+    active_notes: set[int],
+    audio_name: str,
+    midi_name: str,
+    style: str,
+    voice: str,
+    use_band: bool = False,
+    channel: int = 1,
+    status_text: str = "",
+) -> Panel:
+    """Dedicated Music-Stand Teleprompter UI for Song-Sheet Sync mode."""
+    slots = teleprompter.slots
+    idx = teleprompter.index
+    curr_lbl = slots[idx].label if 0 <= idx < len(slots) else "WAIT"
+    prev_lbl = slots[idx - 1].label if idx > 0 else "---"
+    nxt_slot = teleprompter.next_slot
+    next_lbl = nxt_slot.label if nxt_slot is not None else "END"
+
+    # Big 3-column spotlight: Prev | >>> CURRENT <<< | Next Up
+    spotlight = Table.grid(expand=True, padding=(0, 2))
+    spotlight.add_column(ratio=1, justify="center")
+    spotlight.add_column(ratio=2, justify="center")
+    spotlight.add_column(ratio=1, justify="center")
+    spotlight.add_row(
+        Text("PREVIOUS", style="dim"),
+        Text("CURRENT CHORD", style="bold bright_cyan"),
+        Text("NEXT UP ->", style="bold yellow"),
+    )
+    spotlight.add_row(
+        Text(prev_lbl, style="dim"),
+        Text(f"  [ {curr_lbl} ]  ", style="bold black on bright_cyan"),
+        Text(next_lbl, style="bold yellow"),
+    )
+
+    # Scrolling chart strip showing surrounding bars
+    chart_line = Text("Chart : ")
+    win_start = max(0, (idx if idx >= 0 else 0) - 3)
+    win_end = min(len(slots), win_start + 10)
+    for i in range(win_start, win_end):
+        lbl = slots[i].label
+        if i == idx:
+            chart_line.append(f"[{lbl}]", style="bold bright_cyan")
+        elif i == idx + 1 or (idx < 0 and i == 0):
+            chart_line.append(f" {lbl} ", style="bold yellow")
+        elif i < idx:
+            chart_line.append(f" {lbl} ", style="dim")
+        else:
+            chart_line.append(f" {lbl} ", style="white")
+        if i + 1 < win_end:
+            chart_line.append(" · ", style="dim")
+
+    progress = (idx + 1) / max(1, len(slots)) if idx >= 0 else 0.0
+    next_pct = int(round(teleprompter.next_score * 100))
+    notes_str = ", ".join(midi_to_note_name(n) for n in sorted(active_notes)) if active_notes else "(silent)"
+
+    info = Table.grid(expand=True, padding=(0, 1))
+    info.add_row(Text(""))
+    info.add_row(chart_line)
+    info.add_row(
+        Text.assemble(
+            ("Progress : ", "dim"),
+            _meter_bar(progress, width=22, filled_style="cyan"),
+            (f"  Bar {max(0, idx + 1)}/{len(slots)}  |  Next Match: {next_pct}%  |  {teleprompter.bpm:.0f} BPM", "dim"),
+        )
+    )
+    if status_text:
+        info.add_row(Text(f"Status   : {status_text}", style="bold yellow"))
+    info.add_row(Text(f"Notes    : {notes_str}", style="bold green"))
+    info.add_row(
+        Text(
+            f"Setup    : {'One Man Band' if use_band else 'Solo Piano'} | style={style} | voice={voice} | "
+            f"{midi_name} (Ch {channel}) | {audio_name}",
+            style="dim",
+        )
+    )
+    info.add_row(Text(""))
+
+    keys = Table.grid(expand=True, padding=(0, 2))
+    keys.add_column(ratio=1)
+    keys.add_column(ratio=1)
+    keys.add_row(
+        _control_cell("N", "Next Bar", "Step forward", "cyan"),
+        _control_cell("B", "Prev Bar", "Step back", "cyan"),
+    )
+    keys.add_row(
+        _control_cell("O", "Ensemble", "One Man Band" if use_band else "Solo Piano", "bold bright_white"),
+        _control_cell("S", "Style", style, "white"),
+    )
+    keys.add_row(
+        _control_cell("V", "Voice", voice, "white"),
+        _control_cell("C", "Channel", f"Ch {channel}", "white"),
+    )
+    keys.add_row(
+        _control_cell("R", "Restart", "Back to Bar 1", "dim"),
+        _control_cell("Q", "Quit", "Exit cleanly", "dim"),
+    )
+
+    outer = Table.grid(expand=True)
+    outer.add_row(spotlight)
+    outer.add_row(info)
+    outer.add_row(keys)
+
+    return Panel(
+        Align.left(outer),
+        title=f"[bold bright_white]SixthSense Teleprompter[/bold bright_white] [dim]· {teleprompter.title}[/dim]",
+        border_style="bright_cyan",
+        padding=(1, 2),
+    )
