@@ -1,10 +1,10 @@
-# SixthSense Web (`gh-pages`)
+# SixthSense Web (`sixthsense-web`)
 
 **Live App:** https://elibenatar.github.io/sixthsense/
 
 **SixthSense Web** is a zero-build, static **Web Audio + Web MIDI** guitar-to-piano accompaniment studio that runs 100% locally in your browser (desktop or Android) with no installation, backend server, or compilation required.
 
-> **Branch Note:** As of `v0.5.0`, SixthSense Web (`gh-pages`) and the Python desktop edition ([`main`](https://github.com/elibenatar/sixthsense/tree/main)) intentionally focus on each platform's strengths—**SixthSense Web** prioritizes effortless browser jamming, one-click Vibe Presets, inline help popovers, and a 19-song Smart Teleprompter.
+> **Branch Note:** As of `v0.5.0`, SixthSense Web (`sixthsense-web`) and the Python desktop edition ([`main`](https://github.com/elibenatar/sixthsense/tree/main)) intentionally focus on each platform's strengths—**SixthSense Web** prioritizes effortless browser jamming, one-click Vibe Presets, inline help popovers, and a 19-song Smart Teleprompter.
 
 ---
 
