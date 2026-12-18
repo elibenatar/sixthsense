@@ -46,6 +46,7 @@ Instead of guessing across all 36 chords, the **Song-Sheet Teleprompter** compar
 
 * **Music-Stand Spotlight & Click-to-Jump:** Large `Previous | CURRENT CHORD | Next Up ->` tiles, live **Next Chord Match** bar, manual `◀ Prev` / `Next ▶` / `↺ Restart` transport buttons, **Loop Song**, and click-to-jump chord bars.
 * **Silence & False-Start Guard:** Requires genuine gated chroma energy before triggering Bar 1 or advancing repeated bars (e.g. `Am Am`), so room hiss or stray bumps won't ghost-advance the song.
+* **Built-In Capo Auto-Transpose:** Songs that use a capo in their original key (*Riptide* Capo 1; *Stand By Me*, *Wagon Wheel*, *Country Roads*, *Wonderwall* Capo 2; *Jolene* Capo 4) are labeled right in the dropdown and automatically shift both listening and piano output so you can clip your capo on and play the easy chord shapes—or flip **Capo** to `No Capo (Open)` to play without a capo!
 * **Custom Chart Editor:** Paste any chord progression (`C G Am F | C G F C`, optional `[Verse]`/`[Chorus]` tags, sharps/flats/minors/7ths) and click **Load Chart**.
 
 ### Built-In Starter Library (Zero Barre Chords)

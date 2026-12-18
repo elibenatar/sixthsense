@@ -1,4 +1,4 @@
-import { NOTE_NAMES } from "./analyzer.js?v=055";
+import { NOTE_NAMES } from "./analyzer.js?v=056";
 
 const FLAT_TO_SHARP = {
   DB: "C#",
@@ -35,6 +35,7 @@ export const PRESET_SONGS = {
     artist: "The Beatles",
     bpm: 76,
     style: "ballad",
+    capo: 0,
     chart: "[Verse] C G Am F | C G F C | [Chorus] Am G F C | C G F C",
   },
   knockin: {
@@ -42,6 +43,7 @@ export const PRESET_SONGS = {
     artist: "Bob Dylan",
     bpm: 70,
     style: "sustained",
+    capo: 0,
     chart: "[Loop] G D Am Am | G D C C",
   },
   zombie: {
@@ -49,6 +51,7 @@ export const PRESET_SONGS = {
     artist: "The Cranberries",
     bpm: 84,
     style: "coldplay_pulse",
+    capo: 0,
     chart: "[Main] Em C G D | Em C G D",
   },
   wagon_wheel: {
@@ -56,6 +59,7 @@ export const PRESET_SONGS = {
     artist: "Old Crow Medicine Show",
     bpm: 76,
     style: "arpeggio",
+    capo: 2,
     chart: "[Main] G D Em C | G D C C",
   },
   rising_sun: {
@@ -63,6 +67,7 @@ export const PRESET_SONGS = {
     artist: "The Animals",
     bpm: 80,
     style: "arpeggio",
+    capo: 0,
     chart: "[Verse] Am C D F | Am C E E | Am C D F | Am E Am E",
   },
   blues_e: {
@@ -70,6 +75,7 @@ export const PRESET_SONGS = {
     artist: "Standard",
     bpm: 96,
     style: "blues_shuffle",
+    capo: 0,
     chart: "[12-Bar] E7 E7 E7 E7 | A7 A7 E7 E7 | B7 A7 E7 B7",
   },
   horse_no_name: {
@@ -77,6 +83,7 @@ export const PRESET_SONGS = {
     artist: "America",
     bpm: 122,
     style: "sustained",
+    capo: 0,
     chart: "[Loop] Em D Em D | Em D Em D",
   },
   riptide: {
@@ -84,6 +91,7 @@ export const PRESET_SONGS = {
     artist: "Vance Joy",
     bpm: 102,
     style: "ballad",
+    capo: 1,
     chart: "[Main] Am G C C | Am G C C",
   },
   stand_by_me: {
@@ -91,6 +99,7 @@ export const PRESET_SONGS = {
     artist: "Ben E. King",
     bpm: 118,
     style: "ballad",
+    capo: 2,
     chart: "[Loop] G G Em Em | C D G G",
   },
   wish_you_were_here: {
@@ -98,6 +107,7 @@ export const PRESET_SONGS = {
     artist: "Pink Floyd",
     bpm: 64,
     style: "sustained",
+    capo: 0,
     chart: "[Verse] C D Am G | D C Am G",
   },
   sweet_home_alabama: {
@@ -105,6 +115,7 @@ export const PRESET_SONGS = {
     artist: "Lynyrd Skynyrd",
     bpm: 98,
     style: "ballad",
+    capo: 0,
     chart: "[Loop] D C G G | D C G G",
   },
   three_little_birds: {
@@ -112,6 +123,7 @@ export const PRESET_SONGS = {
     artist: "Bob Marley",
     bpm: 74,
     style: "reggae_skank",
+    capo: 0,
     chart: "[Chorus] A A A A | D D A A | [Verse] A E A D | A E A A",
   },
   country_roads: {
@@ -119,13 +131,15 @@ export const PRESET_SONGS = {
     artist: "John Denver",
     bpm: 82,
     style: "ballad",
+    capo: 2,
     chart: "[Verse] G Em D C G | [Chorus] G D Em C | G D C G",
   },
   wonderwall: {
-    title: "Wonderwall (Open Chords)",
+    title: "Wonderwall",
     artist: "Oasis",
     bpm: 87,
     style: "coldplay_pulse",
+    capo: 2,
     chart: "[Verse] Em G D A | Em G D A | [Chorus] C D Em Em | C D Em Em",
   },
   brown_eyed_girl: {
@@ -133,6 +147,7 @@ export const PRESET_SONGS = {
     artist: "Van Morrison",
     bpm: 74,
     style: "ballad",
+    capo: 0,
     chart: "[Verse] G C G D | G C G D | [Chorus] C D G Em | C D G G",
   },
   bad_moon_rising: {
@@ -140,6 +155,7 @@ export const PRESET_SONGS = {
     artist: "Creedence Clearwater Revival",
     bpm: 90,
     style: "blues_shuffle",
+    capo: 0,
     chart: "[Verse] D A G D | D A G D | [Chorus] G G D D | A G D D",
   },
   jolene: {
@@ -147,6 +163,7 @@ export const PRESET_SONGS = {
     artist: "Dolly Parton",
     bpm: 110,
     style: "arpeggio",
+    capo: 4,
     chart: "[Chorus] Am C G Am | G Em Am Am | [Verse] Am C G Am | G G Am Am",
   },
   shake_it_off: {
@@ -154,6 +171,7 @@ export const PRESET_SONGS = {
     artist: "Taylor Swift",
     bpm: 80,
     style: "coldplay_pulse",
+    capo: 0,
     chart: "[Loop] Am C G G | Am C G G",
   },
   all_too_well: {
@@ -161,6 +179,7 @@ export const PRESET_SONGS = {
     artist: "Taylor Swift",
     bpm: 93,
     style: "ballad",
+    capo: 0,
     chart: "[Verse] C G Am F | C G Am F | [Chorus] C G Am F | C G F F",
   },
 };
@@ -204,18 +223,19 @@ export function parseChart(chartText) {
   return slots;
 }
 
-export function scoreSlotAgainstChroma(slot, chroma) {
+export function scoreSlotAgainstChroma(slot, chroma, capo = 0) {
   if (!slot || !chroma || chroma.length !== 12) return 0;
   let norm = 0;
   for (let i = 0; i < 12; i++) norm += chroma[i] * chroma[i];
   norm = Math.sqrt(norm);
   if (norm <= 1e-6) return 0;
 
+  const shift = ((Number(capo) || 0) % 12 + 12) % 12;
   const intervals = CHORD_TEMPLATES[slot.quality] || CHORD_TEMPLATES.maj;
   const tpl = new Float32Array(12);
   const inChord = new Uint8Array(12);
   for (const [semi, w] of intervals) {
-    const pc = (slot.root + semi) % 12;
+    const pc = (slot.root + shift + semi) % 12;
     tpl[pc] = w;
     inChord[pc] = 1;
   }
@@ -235,11 +255,12 @@ export function scoreSlotAgainstChroma(slot, chroma) {
 }
 
 export class WebSongTeleprompter {
-  constructor(slots, title = "Custom Chart", bpm = 84, loopSong = true) {
+  constructor(slots, title = "Custom Chart", bpm = 84, loopSong = true, capo = 0) {
     this.slots = slots;
     this.title = title;
     this.bpm = bpm;
     this.loopSong = loopSong;
+    this.capo = Math.max(0, Math.min(11, Number(capo) || 0));
     this.beatsPerSlot = 4;
     this.minHoldSec = 0.4;
 
@@ -332,10 +353,12 @@ export class WebSongTeleprompter {
       }
     }
 
+    const capoTag = this.capo > 0 ? ` · Capo ${this.capo}` : "";
+
     // Wait for first chord to start the song.
     if (this.index < 0) {
       const first = this.slots[0];
-      this.nextScore = hasSignal ? scoreSlotAgainstChroma(first, detection.chroma) : 0;
+      this.nextScore = hasSignal ? scoreSlotAgainstChroma(first, detection.chroma, this.capo) : 0;
       if (hasSignal && (this.nextScore >= 0.45 || (detection.strumDetected && this.nextScore >= 0.3))) {
         this.index = 0;
         this.lastAdvanceTime = nowSec;
@@ -343,15 +366,15 @@ export class WebSongTeleprompter {
       } else {
         return {
           det: { ...detection, chordName: null, root: null, quality: null, confidence: this.nextScore },
-          status: `READY — Strum [${first.label}] to start "${this.title}"`,
+          status: `READY${capoTag} — Strum [${first.label}] to start "${this.title}"`,
         };
       }
     }
 
     const curr = this.slots[this.index];
     const nxt = this.nextSlot;
-    this.currScore = hasSignal ? scoreSlotAgainstChroma(curr, detection.chroma) : 0;
-    this.nextScore = nxt && hasSignal ? scoreSlotAgainstChroma(nxt, detection.chroma) : 0;
+    this.currScore = hasSignal ? scoreSlotAgainstChroma(curr, detection.chroma, this.capo) : 0;
+    this.nextScore = nxt && hasSignal ? scoreSlotAgainstChroma(nxt, detection.chroma, this.capo) : 0;
 
     const elapsed = nowSec - this.lastAdvanceTime;
     if (nxt && hasSignal) {
@@ -383,16 +406,17 @@ export class WebSongTeleprompter {
     const active = this.slots[this.index];
     const upcoming = this.nextSlot;
     const secStr = active.section ? ` · ${active.section}` : "";
+    const shiftedRoot = (active.root + this.capo) % 12;
     return {
       det: {
         ...detection,
         chordName: active.label,
-        root: active.root,
+        root: shiftedRoot,
         quality: active.quality,
         confidence: Math.max(this.currScore, 0.85),
         bpm: this.bpm,
       },
-      status: `BAR ${this.index + 1}/${this.slots.length}${secStr} — Playing [${active.label}] · Next: ${upcoming ? upcoming.label : "END"}`,
+      status: `BAR ${this.index + 1}/${this.slots.length}${secStr}${capoTag} — Playing [${active.label}] · Next: ${upcoming ? upcoming.label : "END"}`,
     };
   }
 }

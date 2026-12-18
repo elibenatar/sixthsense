@@ -1,8 +1,8 @@
-import { NOTE_NAMES, WebAudioAnalyzer } from "./analyzer.js?v=055";
-import { WebAccompanist, WebOutput, midiToNoteName } from "./accompanist.js?v=055";
-import { WebOneManBand } from "./band.js?v=055";
-import { WebChordLooper, WebRiffTrader } from "./riff_trader.js?v=055";
-import { PRESET_SONGS, WebSongTeleprompter, parseChart } from "./song_sheet.js?v=055";
+import { NOTE_NAMES, WebAudioAnalyzer } from "./analyzer.js?v=056";
+import { WebAccompanist, WebOutput, midiToNoteName } from "./accompanist.js?v=056";
+import { WebOneManBand } from "./band.js?v=056";
+import { WebChordLooper, WebRiffTrader } from "./riff_trader.js?v=056";
+import { PRESET_SONGS, WebSongTeleprompter, parseChart } from "./song_sheet.js?v=056";
 
 const TRADE_MODES = new Set(["trade_mirror", "trade_harmony", "trade_answer"]);
 const CHORD_MODES = new Set(["strum_lock", "individual", "continuous"]);
@@ -72,6 +72,7 @@ const infoPopoverClose = document.getElementById("infoPopoverClose");
 
 // Song-Sheet Teleprompter Controls & Readouts
 const presetSongSelect = document.getElementById("presetSongSelect");
+const tpCapoSelect = document.getElementById("tpCapoSelect");
 const tpEnsembleSelect = document.getElementById("tpEnsembleSelect");
 const tpStyleSelect = document.getElementById("tpStyleSelect");
 const tpVoiceSelect = document.getElementById("tpVoiceSelect");
@@ -159,7 +160,8 @@ let teleprompter = new WebSongTeleprompter(
   parseChart(PRESET_SONGS.let_it_be.chart),
   `${PRESET_SONGS.let_it_be.title} — ${PRESET_SONGS.let_it_be.artist}`,
   PRESET_SONGS.let_it_be.bpm,
-  tpLoopToggle.checked
+  tpLoopToggle.checked,
+  PRESET_SONGS.let_it_be.capo || 0
 );
 let output = new WebOutput(null);
 let rafId = null;
@@ -229,7 +231,7 @@ function updateTeleprompterVisuals(statusLine = null) {
   }
 }
 
-function loadTeleprompterChart(chartText, title = "Custom Chart", bpm = 84) {
+function loadTeleprompterChart(chartText, title = "Custom Chart", bpm = 84, capo = Number(tpCapoSelect.value) || 0) {
   const slots = parseChart(chartText);
   if (slots.length === 0) {
     tpStatusText.textContent = "No valid chords found — try e.g. C G Am F | C G F C";
@@ -238,8 +240,10 @@ function loadTeleprompterChart(chartText, title = "Custom Chart", bpm = 84) {
   output.allNotesOff();
   accompanist.reset(output);
   band.reset(output);
-  teleprompter = new WebSongTeleprompter(slots, title, bpm, tpLoopToggle.checked);
+  teleprompter = new WebSongTeleprompter(slots, title, bpm, tpLoopToggle.checked, capo);
   renderTeleprompterGrid();
+  const capoNote = capo > 0 ? ` · Capo ${capo}` : "";
+  updateTeleprompterVisuals(`Loaded "${teleprompter.title}" (${teleprompter.slots.length} bars${capoNote})`);
 }
 
 renderTeleprompterGrid();
@@ -1008,12 +1012,23 @@ presetSongSelect.addEventListener("change", () => {
   if (key === "custom") return;
   const preset = PRESET_SONGS[key];
   if (!preset) return;
+  const capo = preset.capo || 0;
+  tpCapoSelect.value = String(capo);
   chartInput.value = preset.chart;
-  loadTeleprompterChart(preset.chart, `${preset.title} — ${preset.artist}`, preset.bpm);
+  loadTeleprompterChart(preset.chart, `${preset.title} — ${preset.artist}`, preset.bpm, capo);
+});
+tpCapoSelect.addEventListener("change", () => {
+  const capo = Number(tpCapoSelect.value) || 0;
+  teleprompter.capo = capo;
+  output.allNotesOff();
+  accompanist.reset(output);
+  band.reset(output);
+  const capoMsg = capo > 0 ? `Capo ${capo} (listening & playing +${capo} semitones)` : "No Capo (Open position)";
+  updateTeleprompterVisuals(`${capoMsg} — keep playing the displayed chord shapes!`);
 });
 loadChartBtn.addEventListener("click", () => {
   presetSongSelect.value = "custom";
-  loadTeleprompterChart(chartInput.value, "Custom Chart", 84);
+  loadTeleprompterChart(chartInput.value, "Custom Chart", 84, Number(tpCapoSelect.value) || 0);
 });
 tpEnsembleSelect.addEventListener("change", () => {
   output.allNotesOff();
@@ -1109,6 +1124,10 @@ const INFO_TIPS = {
   song_sheet_setup: {
     title: "Song-Sheet Setup",
     body: "Instead of guessing from all 36 chords, SixthSense compares your guitar strictly against <strong>Current Chord vs. Next Chord</strong> in the chart—advancing bar-by-bar at your exact speed so it never plays a wrong chord.",
+  },
+  tp_capo: {
+    title: "Capo (Auto-Transpose)",
+    body: "Auto-set when a song uses a capo in its original key (like <strong>Capo 4</strong> for Jolene). Clip your capo to that fret and play the easy chord shapes shown—SixthSense transposes both listening and piano automatically! Don't have a capo? Just set this to <strong>No Capo (Open)</strong>.",
   },
   tp_ensemble: {
     title: "Ensemble",

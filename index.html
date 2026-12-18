@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>SixthSense — Live Guitar-to-Piano</title>
-  <link rel="stylesheet" href="styles.css?v=055" />
+  <link rel="stylesheet" href="styles.css?v=056" />
 </head>
 <body>
   <main class="studio">
@@ -255,31 +255,45 @@
             <span>Starter Song</span>
             <select id="presetSongSelect">
               <optgroup label="Super Easy (2–3 Chords)">
-                <option value="horse_no_name">A Horse With No Name — America (Em, D)</option>
-                <option value="riptide">Riptide — Vance Joy (Am, G, C)</option>
-                <option value="sweet_home_alabama">Sweet Home Alabama — Lynyrd Skynyrd (D, C, G)</option>
-                <option value="three_little_birds">Three Little Birds — Bob Marley (A, D, E)</option>
-                <option value="bad_moon_rising">Bad Moon Rising — CCR (D, A, G)</option>
-                <option value="shake_it_off">Shake It Off — Taylor Swift (Am, C, G)</option>
+                <option value="horse_no_name">A Horse With No Name — America</option>
+                <option value="riptide">Riptide — Vance Joy (Capo 1)</option>
+                <option value="sweet_home_alabama">Sweet Home Alabama — Lynyrd Skynyrd</option>
+                <option value="three_little_birds">Three Little Birds — Bob Marley</option>
+                <option value="bad_moon_rising">Bad Moon Rising — CCR</option>
+                <option value="shake_it_off">Shake It Off — Taylor Swift</option>
               </optgroup>
               <optgroup label="4-Chord Classics">
                 <option value="let_it_be" selected>Let It Be — The Beatles</option>
-                <option value="stand_by_me">Stand By Me — Ben E. King</option>
+                <option value="stand_by_me">Stand By Me — Ben E. King (Capo 2)</option>
                 <option value="knockin">Knockin' on Heaven's Door — Bob Dylan</option>
                 <option value="zombie">Zombie — The Cranberries</option>
-                <option value="wagon_wheel">Wagon Wheel — Old Crow Medicine Show</option>
+                <option value="wagon_wheel">Wagon Wheel — Old Crow Medicine Show (Capo 2)</option>
                 <option value="wish_you_were_here">Wish You Were Here — Pink Floyd</option>
-                <option value="country_roads">Take Me Home, Country Roads — John Denver</option>
+                <option value="country_roads">Take Me Home, Country Roads — John Denver (Capo 2)</option>
                 <option value="brown_eyed_girl">Brown Eyed Girl — Van Morrison</option>
-                <option value="jolene">Jolene — Dolly Parton</option>
+                <option value="jolene">Jolene — Dolly Parton (Capo 4)</option>
                 <option value="all_too_well">All Too Well — Taylor Swift</option>
               </optgroup>
               <optgroup label="Rock, Folk &amp; Blues">
-                <option value="wonderwall">Wonderwall (Open Chords) — Oasis</option>
+                <option value="wonderwall">Wonderwall — Oasis (Capo 2)</option>
                 <option value="rising_sun">House of the Rising Sun — The Animals</option>
                 <option value="blues_e">12-Bar Blues in E — Standard</option>
               </optgroup>
               <option value="custom">Custom Chart…</option>
+            </select>
+          </label>
+
+          <label class="field">
+            <span class="label-with-info">Capo <button type="button" class="info-btn" data-info="tp_capo" aria-label="About Capo">i</button></span>
+            <select id="tpCapoSelect">
+              <option value="0" selected>No Capo (Open)</option>
+              <option value="1">Capo 1 (+1 semitone)</option>
+              <option value="2">Capo 2 (+2 semitones)</option>
+              <option value="3">Capo 3 (+3 semitones)</option>
+              <option value="4">Capo 4 (+4 semitones)</option>
+              <option value="5">Capo 5 (+5 semitones)</option>
+              <option value="6">Capo 6 (+6 semitones)</option>
+              <option value="7">Capo 7 (+7 semitones)</option>
             </select>
           </label>
 
@@ -441,6 +455,6 @@
     <p id="infoPopoverBody" class="info-popover-body"></p>
   </div>
 
-  <script type="module" src="app.js?v=055"></script>
+  <script type="module" src="app.js?v=056"></script>
 </body>
 </html>
