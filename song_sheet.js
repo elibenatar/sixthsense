@@ -1,4 +1,4 @@
-import { NOTE_NAMES } from "./analyzer.js?v=052";
+import { NOTE_NAMES } from "./analyzer.js?v=053";
 
 const FLAT_TO_SHARP = {
   DB: "C#",
@@ -71,6 +71,76 @@ export const PRESET_SONGS = {
     bpm: 96,
     style: "blues_shuffle",
     chart: "[12-Bar] E7 E7 E7 E7 | A7 A7 E7 E7 | B7 A7 E7 B7",
+  },
+  horse_no_name: {
+    title: "A Horse With No Name",
+    artist: "America",
+    bpm: 122,
+    style: "sustained",
+    chart: "[Loop] Em D Em D | Em D Em D",
+  },
+  riptide: {
+    title: "Riptide",
+    artist: "Vance Joy",
+    bpm: 102,
+    style: "ballad",
+    chart: "[Main] Am G C C | Am G C C",
+  },
+  stand_by_me: {
+    title: "Stand By Me",
+    artist: "Ben E. King",
+    bpm: 118,
+    style: "ballad",
+    chart: "[Loop] G G Em Em | C D G G",
+  },
+  wish_you_were_here: {
+    title: "Wish You Were Here",
+    artist: "Pink Floyd",
+    bpm: 64,
+    style: "sustained",
+    chart: "[Verse] C D Am G | D C Am G",
+  },
+  sweet_home_alabama: {
+    title: "Sweet Home Alabama",
+    artist: "Lynyrd Skynyrd",
+    bpm: 98,
+    style: "ballad",
+    chart: "[Loop] D C G G | D C G G",
+  },
+  three_little_birds: {
+    title: "Three Little Birds",
+    artist: "Bob Marley",
+    bpm: 74,
+    style: "reggae_skank",
+    chart: "[Chorus] A A A A | D D A A | [Verse] A E A D | A E A A",
+  },
+  country_roads: {
+    title: "Take Me Home, Country Roads",
+    artist: "John Denver",
+    bpm: 82,
+    style: "ballad",
+    chart: "[Verse] G Em D C G | [Chorus] G D Em C | G D C G",
+  },
+  wonderwall: {
+    title: "Wonderwall (Open Chords)",
+    artist: "Oasis",
+    bpm: 87,
+    style: "coldplay_pulse",
+    chart: "[Verse] Em G D A | Em G D A | [Chorus] C D Em Em | C D Em Em",
+  },
+  brown_eyed_girl: {
+    title: "Brown Eyed Girl",
+    artist: "Van Morrison",
+    bpm: 74,
+    style: "ballad",
+    chart: "[Verse] G C G D | G C G D | [Chorus] C D G Em | C D G G",
+  },
+  bad_moon_rising: {
+    title: "Bad Moon Rising",
+    artist: "Creedence Clearwater Revival",
+    bpm: 90,
+    style: "blues_shuffle",
+    chart: "[Verse] D A G D | D A G D | [Chorus] G G D D | A G D D",
   },
 };
 

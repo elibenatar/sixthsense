@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>SixthSense — Live Guitar-to-Piano</title>
-  <link rel="stylesheet" href="styles.css?v=052" />
+  <link rel="stylesheet" href="styles.css?v=053" />
 </head>
 <body>
   <main class="studio">
@@ -254,12 +254,28 @@
           <label class="field">
             <span>Starter Song</span>
             <select id="presetSongSelect">
-              <option value="let_it_be" selected>Let It Be — The Beatles</option>
-              <option value="knockin">Knockin' on Heaven's Door — Bob Dylan</option>
-              <option value="zombie">Zombie — The Cranberries</option>
-              <option value="wagon_wheel">Wagon Wheel — Old Crow Medicine Show</option>
-              <option value="rising_sun">House of the Rising Sun — The Animals</option>
-              <option value="blues_e">12-Bar Blues in E — Standard</option>
+              <optgroup label="Super Easy (2–3 Chords)">
+                <option value="horse_no_name">A Horse With No Name — America (Em, D)</option>
+                <option value="riptide">Riptide — Vance Joy (Am, G, C)</option>
+                <option value="sweet_home_alabama">Sweet Home Alabama — Lynyrd Skynyrd (D, C, G)</option>
+                <option value="three_little_birds">Three Little Birds — Bob Marley (A, D, E)</option>
+                <option value="bad_moon_rising">Bad Moon Rising — CCR (D, A, G)</option>
+              </optgroup>
+              <optgroup label="4-Chord Classics">
+                <option value="let_it_be" selected>Let It Be — The Beatles</option>
+                <option value="stand_by_me">Stand By Me — Ben E. King</option>
+                <option value="knockin">Knockin' on Heaven's Door — Bob Dylan</option>
+                <option value="zombie">Zombie — The Cranberries</option>
+                <option value="wagon_wheel">Wagon Wheel — Old Crow Medicine Show</option>
+                <option value="wish_you_were_here">Wish You Were Here — Pink Floyd</option>
+                <option value="country_roads">Take Me Home, Country Roads — John Denver</option>
+                <option value="brown_eyed_girl">Brown Eyed Girl — Van Morrison</option>
+              </optgroup>
+              <optgroup label="Rock, Folk &amp; Blues">
+                <option value="wonderwall">Wonderwall (Open Chords) — Oasis</option>
+                <option value="rising_sun">House of the Rising Sun — The Animals</option>
+                <option value="blues_e">12-Bar Blues in E — Standard</option>
+              </optgroup>
               <option value="custom">Custom Chart…</option>
             </select>
           </label>
@@ -422,6 +438,6 @@
     <p id="infoPopoverBody" class="info-popover-body"></p>
   </div>
 
-  <script type="module" src="app.js?v=052"></script>
+  <script type="module" src="app.js?v=053"></script>
 </body>
 </html>

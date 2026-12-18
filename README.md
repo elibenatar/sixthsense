@@ -60,7 +60,7 @@ flowchart LR
 
 ## Song-Sheet Teleprompter Mode (`📜 Song-Sheet Teleprompter` Tab)
 
-Load a chord chart—either from **6 built-in starter songs** (*Let It Be*, *Knockin' on Heaven's Door*, *Zombie*, *Wagon Wheel*, *House of the Rising Sun*, *12-Bar Blues in E*) or by pasting any custom progression (`C G Am F | C G F C`, optional `[Verse]`/`[Chorus]` section labels)—and play at your own pace:
+Load a chord chart—either from **16 built-in beginner-friendly starter songs** (from 2-chord *A Horse With No Name* and 3-chord *Riptide* / *Three Little Birds* / *Sweet Home Alabama* / *Bad Moon Rising* to classics like *Let It Be*, *Stand By Me*, *Wish You Were Here*, *Country Roads*, *Wonderwall*, *Brown Eyed Girl*, *Zombie*, and *12-Bar Blues in E*) or by pasting any custom progression (`C G Am F | C G F C`, optional `[Verse]`/`[Chorus]` section labels)—and play at your own pace:
 
 * **Zero Wrong Chords:** Instead of guessing across all 36 chords, SixthSense compares your guitar's live chromagram strictly against **Current Chord vs. Next Chord** in the chart, advancing smoothly bar-by-bar as soon as you switch.
 * **Music-Stand Spotlight & Clickable Chart Grid:** Displays `Previous | CURRENT CHORD | Next Up ->` in large stage-readable tiles, a live **Next Chord Match** meter, manual `◀ Prev` / `Next ▶` / `↺ Restart` transport buttons, and click-to-jump chord tiles.
@@ -110,4 +110,4 @@ Load a chord chart—either from **6 built-in starter songs** (*Let It Be*, *Kno
 * `analyzer.js` — Real-time chromagram chord matcher, fundamental pitch extractor, strum/BPM tracker, and Feedback Guard.
 * `accompanist.js` — Voice-led chord voicing generator, 8 accompaniment styles, and Web MIDI / Web Audio synth output.
 * `riff_trader.js` — Call-and-Response `WebRiffTrader` and 4-chord `WebChordLooper`.
-* `song_sheet.js` — Chord-chart parser (`parseChart`), 6 built-in starter songs, and `WebSongTeleprompter` current-vs-next tracker.
+* `song_sheet.js` — Chord-chart parser (`parseChart`), 16 built-in starter songs, and `WebSongTeleprompter` current-vs-next tracker.
