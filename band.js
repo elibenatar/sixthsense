@@ -1,4 +1,4 @@
-import { WebEnergyTracker, buildVoicing } from "./accompanist.js?v=054";
+import { WebEnergyTracker, buildVoicing } from "./accompanist.js?v=055";
 
 export const DRUM_CH = 9; // MIDI Channel 10 (0-indexed)
 const KICK = 36;

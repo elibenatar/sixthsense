@@ -1,4 +1,4 @@
-import { NOTE_NAMES } from "./analyzer.js?v=054";
+import { NOTE_NAMES } from "./analyzer.js?v=055";
 
 const FLAT_TO_SHARP = {
   DB: "C#",
@@ -148,6 +148,20 @@ export const PRESET_SONGS = {
     bpm: 110,
     style: "arpeggio",
     chart: "[Chorus] Am C G Am | G Em Am Am | [Verse] Am C G Am | G G Am Am",
+  },
+  shake_it_off: {
+    title: "Shake It Off",
+    artist: "Taylor Swift",
+    bpm: 80,
+    style: "coldplay_pulse",
+    chart: "[Loop] Am C G G | Am C G G",
+  },
+  all_too_well: {
+    title: "All Too Well",
+    artist: "Taylor Swift",
+    bpm: 93,
+    style: "ballad",
+    chart: "[Verse] C G Am F | C G Am F | [Chorus] C G Am F | C G F F",
   },
 };
 
