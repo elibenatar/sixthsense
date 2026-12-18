@@ -261,11 +261,14 @@ class SongTeleprompter:
             empty = ChordDetection(None, None, None, 0.0, detection.rms, False, self.bpm, chroma=detection.chroma)
             return empty, f"SONG COMPLETE: {self.title} (press [R] to restart)"
 
+        # Require actual gated chroma energy (not tiny room-hiss RMS) so silence never triggers bars.
+        has_signal = any(c > 1e-4 for c in detection.chroma)
+
         # Waiting for the guitarist to start the first chord.
         if self.index < 0:
             first = self.slots[0]
-            self.next_score = score_slot_against_chroma(first, detection.chroma)
-            if detection.rms > 0.0 and (self.next_score >= 0.45 or detection.strum_detected):
+            self.next_score = score_slot_against_chroma(first, detection.chroma) if has_signal else 0.0
+            if has_signal and (self.next_score >= 0.45 or (detection.strum_detected and self.next_score >= 0.30)):
                 self.index = 0
                 self.last_advance_time = now
                 self._next_match_since = None
@@ -275,17 +278,18 @@ class SongTeleprompter:
 
         curr = self.slots[self.index]
         nxt = self.next_slot
-        self.curr_score = score_slot_against_chroma(curr, detection.chroma)
-        self.next_score = score_slot_against_chroma(nxt, detection.chroma) if nxt else 0.0
+        self.curr_score = score_slot_against_chroma(curr, detection.chroma) if has_signal else 0.0
+        self.next_score = (score_slot_against_chroma(nxt, detection.chroma) if (nxt and has_signal) else 0.0)
 
         elapsed_on_slot = now - self.last_advance_time
-        if nxt is not None and detection.rms > 0.0:
+        if nxt is not None and has_signal:
             same_chord = (nxt.root == curr.root) and (nxt.quality == curr.quality)
             if same_chord:
-                # Repeated bar of the same chord: advance smoothly on a bar-length strum/interval.
+                # Repeated bar of the same chord: only advance while actively playing that chord.
                 bar_sec = (60.0 / self.bpm) * self.beats_per_slot
-                if (detection.strum_detected and elapsed_on_slot >= bar_sec * 0.72) or (
-                    elapsed_on_slot >= bar_sec * 1.05
+                if self.curr_score >= 0.32 and (
+                    (detection.strum_detected and elapsed_on_slot >= bar_sec * 0.72)
+                    or (elapsed_on_slot >= bar_sec * 1.05)
                 ):
                     self.step_next(now)
             else:
@@ -298,6 +302,8 @@ class SongTeleprompter:
                         self.step_next(now)
                 else:
                     self._next_match_since = None
+        else:
+            self._next_match_since = None
 
         active = self.slots[self.index]
         upcoming = self.next_slot

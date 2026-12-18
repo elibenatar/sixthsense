@@ -44,6 +44,9 @@ class EnergyTracker:
         self._last_time: float | None = None
         self._candidate: str | None = None
         self._candidate_since: float = 0.0
+        self._min_playing_rms: float | None = None
+        self._max_playing_rms: float | None = None
+        self._active_sec: float = 0.0
 
     def reset(self) -> None:
         self.tier = "build"
@@ -51,6 +54,23 @@ class EnergyTracker:
         self._last_time = None
         self._candidate = None
         self._candidate_since = 0.0
+        self._min_playing_rms = None
+        self._max_playing_rms = None
+        self._active_sec = 0.0
+
+    def _effective_thresholds(self) -> tuple[float, float]:
+        """Auto-adapt Verse/Chorus thresholds to the player's actual mic level once range is learned."""
+        if (
+            self._active_sec >= 1.2
+            and self._min_playing_rms is not None
+            and self._max_playing_rms is not None
+            and self._max_playing_rms >= self._min_playing_rms * 1.6
+        ):
+            span = self._max_playing_rms - self._min_playing_rms
+            eff_verse = max(0.005, self._min_playing_rms + span * 0.30)
+            eff_chorus = max(eff_verse * 1.45, self._min_playing_rms + span * 0.68)
+            return eff_verse, eff_chorus
+        return self.verse_max, self.chorus_min
 
     def update(self, rms: float, now: float) -> str:
         dt = 0.03 if self._last_time is None else max(0.005, min(0.2, now - self._last_time))
@@ -58,6 +78,8 @@ class EnergyTracker:
 
         if rms <= 0.003:
             return self.tier
+
+        self._active_sec += dt
 
         # Faster rise when digging into a chorus, smoother decay when backing off.
         tau = 0.35 if rms > self.smoothed_rms else 0.90
@@ -67,22 +89,37 @@ class EnergyTracker:
         else:
             self.smoothed_rms = (1.0 - alpha) * self.smoothed_rms + alpha * rms
 
-        # Hysteresis thresholds around verse_max and chorus_min.
+        # Track rolling dynamic range so quiet laptop mics and hot audio interfaces both work naturally.
+        if self._min_playing_rms is None or self.smoothed_rms < self._min_playing_rms:
+            self._min_playing_rms = self.smoothed_rms
+        else:
+            relax_min = 1.0 - (2.718281828 ** (-dt / 18.0))
+            self._min_playing_rms += (self.smoothed_rms - self._min_playing_rms) * relax_min
+
+        if self._max_playing_rms is None or self.smoothed_rms > self._max_playing_rms:
+            self._max_playing_rms = self.smoothed_rms
+        else:
+            relax_max = 1.0 - (2.718281828 ** (-dt / 18.0))
+            self._max_playing_rms += (self.smoothed_rms - self._max_playing_rms) * relax_max
+
+        eff_verse, eff_chorus = self._effective_thresholds()
+
+        # Hysteresis thresholds around eff_verse and eff_chorus.
         target = self.tier
         if self.tier == "verse":
-            if self.smoothed_rms >= self.chorus_min:
+            if self.smoothed_rms >= eff_chorus:
                 target = "chorus"
-            elif self.smoothed_rms >= self.verse_max * 1.25:
+            elif self.smoothed_rms >= eff_verse * 1.25:
                 target = "build"
         elif self.tier == "chorus":
-            if self.smoothed_rms <= self.verse_max:
+            if self.smoothed_rms <= eff_verse:
                 target = "verse"
-            elif self.smoothed_rms <= self.chorus_min * 0.85:
+            elif self.smoothed_rms <= eff_chorus * 0.85:
                 target = "build"
         else:  # build
-            if self.smoothed_rms >= self.chorus_min:
+            if self.smoothed_rms >= eff_chorus:
                 target = "chorus"
-            elif self.smoothed_rms <= self.verse_max:
+            elif self.smoothed_rms <= eff_verse:
                 target = "verse"
 
         if target == self.tier:

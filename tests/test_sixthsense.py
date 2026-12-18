@@ -535,6 +535,75 @@ class TestSixthSense(unittest.TestCase):
         self.assertEqual(ctrl.view, "jam")
         self.assertEqual(analyzer.tracking_mode, "strum_lock")
 
+    def test_backend_cleanups_teleprompter_silence_adaptive_energy_bpm_and_threadsafe_midi(self) -> None:
+        import threading
+
+        # 1. Teleprompter must NOT false-start on stray bump (empty chroma) or ghost-advance repeated bars during silence.
+        tp = SongTeleprompter(parse_chart("Am Am C G"), title="Test Repeat", bpm=120.0)
+        zero_chroma = (0.0,) * 12
+        am_chroma = (1.0, 0.0, 0.0, 0.0, 0.9, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0)  # A(9), C(0), E(4)
+        tp.update(ChordDetection(None, None, None, 0.0, 0.002, True, 120.0, chroma=zero_chroma), now=1.0)
+        self.assertEqual(tp.index, -1)  # Still waiting for real Am!
+
+        tp.update(ChordDetection("Am", 9, "min", 0.9, 0.08, True, 120.0, chroma=am_chroma), now=1.5)
+        self.assertEqual(tp.index, 0)
+        # Room hiss (rms=0.001, zero chroma) past 1 bar must NOT ghost-advance Am -> Am!
+        tp.update(ChordDetection(None, None, None, 0.0, 0.001, False, 120.0, chroma=zero_chroma), now=5.0)
+        self.assertEqual(tp.index, 0)
+
+        # 2. Adaptive EnergyTracker works on a quiet laptop mic (0.008 soft -> 0.028 loud hits CHORUS!).
+        from src.accompanist import EnergyTracker
+
+        quiet_tracker = EnergyTracker()
+        quiet_tracker.hold_up_sec = 0.2
+        quiet_tracker.hold_down_sec = 0.2
+        t = 1.0
+        for _ in range(30):
+            quiet_tracker.update(0.008, t)
+            t += 0.05
+        self.assertEqual(quiet_tracker.tier, "verse")
+        for _ in range(30):
+            quiet_tracker.update(0.028, t)
+            t += 0.05
+        self.assertEqual(quiet_tracker.tier, "chorus")
+
+        # 3. BPM outlier rejection & smoothing ignores a stray double-scrape.
+        analyzer = AudioAnalyzer(sample_rate=44100)
+        for ts in (1.0, 1.75, 2.50, 3.25):  # 80 BPM
+            analyzer._strum_times.append(ts)
+            analyzer._estimate_bpm(update_smoothing=True)
+        stable_bpm = analyzer._estimate_bpm()
+        self.assertIsNotNone(stable_bpm)
+        assert stable_bpm is not None
+        self.assertAlmostEqual(stable_bpm, 80.0, delta=2.0)
+        # Stray fast scrape (+0.26s) must not double the BPM!
+        analyzer._strum_times.append(3.51)
+        after_outlier = analyzer._estimate_bpm(update_smoothing=True)
+        self.assertIsNotNone(after_outlier)
+        assert after_outlier is not None
+        self.assertLess(abs(after_outlier - 80.0), 15.0)
+
+        # 4. Thread-safe MidiOutput handles concurrent access cleanly.
+        with MidiOutput(dry_run=True) as midi:
+            errors: list[Exception] = []
+
+            def worker(base: int) -> None:
+                try:
+                    for i in range(40):
+                        midi.note_on(base + (i % 5), velocity=70)
+                        midi.note_off(base + (i % 5))
+                except Exception as exc:
+                    errors.append(exc)
+
+            threads = [threading.Thread(target=worker, args=(60 + t_i * 5,)) for t_i in range(4)]
+            for th in threads:
+                th.start()
+            for th in threads:
+                th.join()
+            self.assertEqual(errors, [])
+            midi.all_notes_off()
+            self.assertEqual(len(midi.active_notes), 0)
+
 
 if __name__ == "__main__":
     unittest.main()

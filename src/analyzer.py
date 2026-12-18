@@ -121,6 +121,7 @@ class AudioAnalyzer:
         self._last_strum_time = -10.0
         self._silence_since: float | None = None
         self._strum_times: deque[float] = deque(maxlen=12)
+        self._smoothed_bpm: float | None = None
         self._elapsed_time = 0.0
 
         self._candidate_label: str | None = None
@@ -139,6 +140,7 @@ class AudioAnalyzer:
         self._last_strum_time = -10.0
         self._silence_since = None
         self._strum_times.clear()
+        self._smoothed_bpm = None
         self._elapsed_time = 0.0
         self._candidate_label = None
         self._candidate_since = 0.0
@@ -147,21 +149,35 @@ class AudioAnalyzer:
         self._window_best = None
         self._window_best_score = -1.0
 
-    def _estimate_bpm(self) -> float | None:
-        """Estimate tempo in BPM from recent strum onset intervals."""
+    def _estimate_bpm(self, update_smoothing: bool = False) -> float | None:
+        """Estimate tempo in BPM from recent strum onset intervals with outlier rejection and smoothing."""
         if len(self._strum_times) < 3:
-            return None
+            return self._smoothed_bpm
         intervals = np.diff(np.array(self._strum_times, dtype=np.float64))
         valid = intervals[(intervals >= 0.25) & (intervals <= 1.5)]
         if len(valid) < 2:
-            return None
-        median_dt = float(np.median(valid))
-        bpm = 60.0 / median_dt
-        while bpm < 60.0:
-            bpm *= 2.0
-        while bpm > 170.0:
-            bpm /= 2.0
-        return round(bpm, 1)
+            return self._smoothed_bpm
+
+        # Reject stray double-scrapes or missed beats outside 0.65x..1.45x of median interval.
+        med = float(np.median(valid))
+        inliers = valid[(valid >= med * 0.65) & (valid <= med * 1.45)]
+        use_intervals = inliers if len(inliers) >= 2 else valid
+        raw_bpm = 60.0 / float(np.median(use_intervals))
+        while raw_bpm < 60.0:
+            raw_bpm *= 2.0
+        while raw_bpm > 170.0:
+            raw_bpm /= 2.0
+
+        if not update_smoothing:
+            return round(self._smoothed_bpm if self._smoothed_bpm is not None else raw_bpm, 1)
+
+        if self._smoothed_bpm is None:
+            self._smoothed_bpm = raw_bpm
+        else:
+            delta = raw_bpm - self._smoothed_bpm
+            step = max(-12.0, min(12.0, delta * 0.30))
+            self._smoothed_bpm = max(60.0, min(170.0, self._smoothed_bpm + step))
+        return round(self._smoothed_bpm, 1)
 
     def process_chunk(
         self,
@@ -201,8 +217,12 @@ class AudioAnalyzer:
             and (now - self._last_strum_time) > 0.14
         ):
             strum_detected = True
+            if (now - self._last_strum_time) > 4.0:
+                self._strum_times.clear()
+                self._smoothed_bpm = None
             self._last_strum_time = now
             self._strum_times.append(now)
+            self._estimate_bpm(update_smoothing=True)
             self._strum_window_open = True
             self._window_best = None
             self._window_best_score = -1.0
