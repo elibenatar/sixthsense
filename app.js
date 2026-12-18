@@ -64,6 +64,12 @@ const tuningSummary = document.getElementById("tuningSummary");
 const tpPresetGrid = document.getElementById("tpPresetGrid");
 const tpPresetBadge = document.getElementById("tpPresetBadge");
 
+// Info Popover
+const infoPopover = document.getElementById("infoPopover");
+const infoPopoverTitle = document.getElementById("infoPopoverTitle");
+const infoPopoverBody = document.getElementById("infoPopoverBody");
+const infoPopoverClose = document.getElementById("infoPopoverClose");
+
 // Song-Sheet Teleprompter Controls & Readouts
 const presetSongSelect = document.getElementById("presetSongSelect");
 const tpEnsembleSelect = document.getElementById("tpEnsembleSelect");
@@ -1046,6 +1052,187 @@ tpRestartBtn.addEventListener("click", () => {
   band.reset(output);
   updateTeleprompterVisuals(`Restarted "${teleprompter.title}" — strum first chord to begin`);
 });
+
+const INFO_TIPS = {
+  midi_output: {
+    title: "MIDI Output",
+    body: "Choose <strong>Browser Synth</strong> to hear accompaniment right from your phone or laptop speakers, or select your plugged-in USB-MIDI keyboard (like Casio CT-S100 or Roland FP-10) in Chrome or Edge.",
+  },
+  midi_channel: {
+    title: "MIDI Channel",
+    body: "Most keyboards listen on <strong>Channel 1</strong>. On keyboards like the Casio CT-S100, <strong>Channel 4</strong> plays whatever tone you picked on the keyboard's front panel, while <strong>Channel 10</strong> is reserved for drums.",
+  },
+  vibe_presets: {
+    title: "Quick Vibe Presets",
+    body: "One-click starting points tuned to sound musical immediately. Clicking a preset updates the controls below automatically without changing your mic or MIDI connection—and tweaking any knob switches the badge to <strong>Custom</strong>.",
+  },
+  tracking_mode: {
+    title: "Jam / Tracking Mode",
+    body: "Controls how SixthSense listens to you: <strong>Strum-Lock</strong> holds steady between strums, <strong>Individual Notes</strong> is for fingerpicking, <strong>One Man Band</strong> adds Bass + Drums, <strong>Trade Riffs</strong> plays call-and-response licks, and <strong>Teach &amp; Solo</strong> loops 4 chords while you solo.",
+  },
+  piano_style: {
+    title: "Piano Style",
+    body: "Picks the rhythm pattern the keyboard plays—<strong>Sustained</strong> holds smooth chords with zero tempo clash (easiest), <strong>Ballad</strong> pulses gently on the beat, while <strong>Arpeggio</strong>, <strong>Reggae Skank</strong>, <strong>Blues Shuffle</strong>, <strong>Alberti</strong>, and <strong>Coldplay Pulse</strong> play rhythmic grooves synced to your tempo.",
+  },
+  voice: {
+    title: "Voice",
+    body: "Chooses the instrument sound sent to your MIDI keyboard. Pick <strong>Strings</strong>, <strong>Warm Pad</strong>, or <strong>Electric Piano</strong> for the smoothest blend behind guitar, or <strong>Keep Keyboard Voice</strong> to use whatever sound is already selected on your keyboard.",
+  },
+  chord_set: {
+    title: "Chord Set",
+    body: "<strong>Basic (Major / Minor)</strong> is more accurate and less jumpy for most pop, rock, and campfire songs. Turn on <strong>Extended (+ Dominant 7ths)</strong> when playing blues or jazz progressions with 7th chords.",
+  },
+  mic_gate: {
+    title: "Mic Noise Gate",
+    body: "Sets how loud a strum must be before SixthSense reacts. Slide <strong>left</strong> if your guitar is quiet or far from the mic; slide <strong>right</strong> to ignore room fan noise, AC hum, or background chatter.",
+  },
+  voice_leading: {
+    title: "Voice Leading",
+    body: "Automatically chooses smooth piano inversions so the keyboard doesn't jump wildly up and down when chords change—just like a real pianist keeping their hands close together.",
+  },
+  humanize: {
+    title: "Humanize",
+    body: "Adds tiny natural timing rolls across chord notes and subtle volume variation so the keyboard feels played by real hands instead of a robotic MIDI grid.",
+  },
+  sustain_pedal: {
+    title: "Sustain Pedal (MIDI CC 64)",
+    body: "Holds the piano's damper pedal down between beats for a fuller, richer sound, then lifts and re-presses it cleanly on every chord change so notes never blur together.",
+  },
+  dynamic_energy: {
+    title: "Dynamic Energy (Verse ↔ Chorus)",
+    body: "Watches how hard you strum (auto-calibrated to your mic). Soft strumming drops into gentle sustained strings (<strong>Verse</strong>), medium playing uses your chosen style (<strong>Build</strong>), and loud strumming ramps up to driving pulses with octave doubling (<strong>Chorus</strong>).",
+  },
+  feedback_guard: {
+    title: "Open-Speaker Feedback Guard",
+    body: "Prevents your mic from hearing your own speakers and re-triggering chords. Keep <strong>On</strong> when using phone/laptop speakers or keyboard speakers; turn <strong>Off</strong> when wearing headphones or using a direct guitar interface for faster response.",
+  },
+  song_sheet_setup: {
+    title: "Song-Sheet Setup",
+    body: "Instead of guessing from all 36 chords, SixthSense compares your guitar strictly against <strong>Current Chord vs. Next Chord</strong> in the chart—advancing bar-by-bar at your exact speed so it never plays a wrong chord.",
+  },
+  tp_ensemble: {
+    title: "Ensemble",
+    body: "Choose <strong>Solo Piano</strong> for just keyboard accompaniment, or <strong>One Man Band</strong> to add Acoustic Bass (Ch 2) and Drums (Ch 10) synced to your chord chart.",
+  },
+  tp_loop: {
+    title: "Loop Song",
+    body: "Automatically wraps back to Bar 1 when you finish the last chord of the chart so you can keep jamming seamlessly.",
+  },
+};
+
+let activeInfoBtn = null;
+let infoPinned = false;
+let infoHideTimer = null;
+
+function positionInfoPopover(anchor) {
+  const rect = anchor.getBoundingClientRect();
+  const popRect = infoPopover.getBoundingClientRect();
+  const margin = 12;
+  let left = rect.left + rect.width / 2 - popRect.width / 2;
+  left = Math.max(margin, Math.min(window.innerWidth - popRect.width - margin, left));
+
+  let top = rect.bottom + 8;
+  if (top + popRect.height + margin > window.innerHeight) {
+    top = Math.max(margin, rect.top - popRect.height - 8);
+  }
+  infoPopover.style.left = `${Math.round(left)}px`;
+  infoPopover.style.top = `${Math.round(top)}px`;
+}
+
+function showInfoPopover(btn, pinned = false) {
+  const tip = INFO_TIPS[btn.dataset.info];
+  if (!tip) return;
+  if (infoHideTimer) {
+    clearTimeout(infoHideTimer);
+    infoHideTimer = null;
+  }
+  if (activeInfoBtn && activeInfoBtn !== btn) {
+    activeInfoBtn.classList.remove("active");
+  }
+  activeInfoBtn = btn;
+  infoPinned = pinned;
+  btn.classList.add("active");
+  infoPopoverTitle.textContent = tip.title;
+  infoPopoverBody.innerHTML = tip.body;
+  infoPopover.classList.remove("hidden");
+  positionInfoPopover(btn);
+}
+
+function hideInfoPopover() {
+  if (infoHideTimer) {
+    clearTimeout(infoHideTimer);
+    infoHideTimer = null;
+  }
+  if (activeInfoBtn) {
+    activeInfoBtn.classList.remove("active");
+    activeInfoBtn = null;
+  }
+  infoPinned = false;
+  infoPopover.classList.add("hidden");
+}
+
+function scheduleInfoHide() {
+  if (infoPinned) return;
+  if (infoHideTimer) clearTimeout(infoHideTimer);
+  infoHideTimer = setTimeout(() => {
+    if (!infoPinned) hideInfoPopover();
+  }, 150);
+}
+
+document.querySelectorAll(".info-btn").forEach((btn) => {
+  btn.addEventListener("click", (e) => {
+    e.preventDefault();
+    e.stopPropagation();
+    if (activeInfoBtn === btn && infoPinned) {
+      hideInfoPopover();
+    } else {
+      showInfoPopover(btn, true);
+    }
+  });
+  btn.addEventListener("pointerenter", (e) => {
+    if (e.pointerType === "mouse" && !infoPinned) {
+      showInfoPopover(btn, false);
+    }
+  });
+  btn.addEventListener("pointerleave", (e) => {
+    if (e.pointerType === "mouse") {
+      scheduleInfoHide();
+    }
+  });
+});
+
+infoPopover.addEventListener("pointerenter", (e) => {
+  if (e.pointerType === "mouse" && infoHideTimer) {
+    clearTimeout(infoHideTimer);
+    infoHideTimer = null;
+  }
+});
+infoPopover.addEventListener("pointerleave", (e) => {
+  if (e.pointerType === "mouse") scheduleInfoHide();
+});
+infoPopoverClose.addEventListener("click", (e) => {
+  e.preventDefault();
+  e.stopPropagation();
+  hideInfoPopover();
+});
+document.addEventListener("click", (e) => {
+  if (activeInfoBtn && !infoPopover.contains(e.target) && !e.target.closest(".info-btn")) {
+    hideInfoPopover();
+  }
+});
+document.addEventListener("keydown", (e) => {
+  if (e.key === "Escape" && activeInfoBtn) hideInfoPopover();
+});
+window.addEventListener("resize", () => {
+  if (activeInfoBtn) positionInfoPopover(activeInfoBtn);
+});
+window.addEventListener(
+  "scroll",
+  () => {
+    if (activeInfoBtn) positionInfoPopover(activeInfoBtn);
+  },
+  { passive: true }
+);
 
 updateTuningSummary();
 syncJamPresetIndicator();

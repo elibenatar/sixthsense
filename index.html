@@ -35,14 +35,14 @@
         </label>
 
         <label class="field">
-          <span>MIDI Output</span>
+          <span class="label-with-info">MIDI Output <button type="button" class="info-btn" data-info="midi_output" aria-label="About MIDI Output">i</button></span>
           <select id="midiSelect">
             <option value="synth">Browser Synth (Speakers / Headphones)</option>
           </select>
         </label>
 
         <label class="field">
-          <span>MIDI Channel</span>
+          <span class="label-with-info">MIDI Channel <button type="button" class="info-btn" data-info="midi_channel" aria-label="About MIDI Channel">i</button></span>
           <select id="channelSelect">
             <option value="0" selected>Channel 1 (Default)</option>
             <option value="1">Channel 2</option>
@@ -69,7 +69,7 @@
     <section id="jamControls" class="control-sections">
       <div class="control-group preset-group">
         <div class="group-header-row">
-          <div class="group-title">Quick Vibe Presets</div>
+          <div class="group-title label-with-info">Quick Vibe Presets <button type="button" class="info-btn" data-info="vibe_presets" aria-label="About Quick Vibe Presets">i</button></div>
           <span id="jamPresetBadge" class="preset-badge">Lush Strings Pad</span>
         </div>
         <div class="preset-grid" id="jamPresetGrid">
@@ -101,7 +101,7 @@
         <div class="group-title">Musical Controls</div>
         <div class="controls-grid">
           <label class="field">
-            <span>Jam / Tracking Mode</span>
+            <span class="label-with-info">Jam / Tracking Mode <button type="button" class="info-btn" data-info="tracking_mode" aria-label="About Jam / Tracking Mode">i</button></span>
             <select id="trackingModeSelect">
               <optgroup label="Chord Accompaniment">
                 <option value="strum_lock" selected>Strum-Lock (Lock Between Strums)</option>
@@ -123,7 +123,7 @@
           </label>
 
           <label class="field">
-            <span>Piano Style</span>
+            <span class="label-with-info">Piano Style <button type="button" class="info-btn" data-info="piano_style" aria-label="About Piano Style">i</button></span>
             <select id="styleSelect">
               <option value="ballad">Ballad</option>
               <option value="sustained" selected>Sustained (Pad / Organ)</option>
@@ -137,7 +137,7 @@
           </label>
 
           <label class="field">
-            <span>Voice</span>
+            <span class="label-with-info">Voice <button type="button" class="info-btn" data-info="voice" aria-label="About Voice">i</button></span>
             <select id="voiceSelect">
               <option value="keep">Keep Keyboard Voice (No PC)</option>
               <option value="0">Acoustic Piano</option>
@@ -150,7 +150,7 @@
           </label>
 
           <label class="field">
-            <span>Chord Set</span>
+            <span class="label-with-info">Chord Set <button type="button" class="info-btn" data-info="chord_set" aria-label="About Chord Set">i</button></span>
             <select id="chordSetSelect">
               <option value="basic" selected>Basic (Major / Minor)</option>
               <option value="extended">Extended (+ Dominant 7ths)</option>
@@ -166,7 +166,7 @@
         </summary>
         <div class="controls-grid">
           <label class="field">
-            <span>Mic Noise Gate (<span id="gateVal">Sensitive · 0.004</span>)</span>
+            <span class="label-with-info">Mic Noise Gate (<span id="gateVal">Sensitive · 0.004</span>) <button type="button" class="info-btn" data-info="mic_gate" aria-label="About Mic Noise Gate">i</button></span>
             <input
               id="gateSlider"
               type="range"
@@ -183,7 +183,7 @@
           </label>
 
           <label class="field toggle-field">
-            <span>Voice Leading (Smooth Inversions)</span>
+            <span class="label-with-info">Voice Leading (Smooth Inversions) <button type="button" class="info-btn" data-info="voice_leading" aria-label="About Voice Leading">i</button></span>
             <span class="toggle-row">
               <input id="voiceLeadingToggle" type="checkbox" checked />
               <span id="voiceLeadingLabel">On (closest chord shapes)</span>
@@ -191,7 +191,7 @@
           </label>
 
           <label class="field toggle-field">
-            <span>Humanize (Roll &amp; Dynamics)</span>
+            <span class="label-with-info">Humanize (Roll &amp; Dynamics) <button type="button" class="info-btn" data-info="humanize" aria-label="About Humanize">i</button></span>
             <span class="toggle-row">
               <input id="humanizeToggle" type="checkbox" checked />
               <span id="humanizeLabel">On (natural micro-roll &amp; touch)</span>
@@ -199,7 +199,7 @@
           </label>
 
           <label class="field toggle-field">
-            <span>Sustain Pedal (MIDI CC 64)</span>
+            <span class="label-with-info">Sustain Pedal (MIDI CC 64) <button type="button" class="info-btn" data-info="sustain_pedal" aria-label="About Sustain Pedal">i</button></span>
             <span class="toggle-row">
               <input id="sustainToggle" type="checkbox" checked />
               <span id="sustainLabel">On (clears cleanly per chord)</span>
@@ -207,7 +207,7 @@
           </label>
 
           <label class="field toggle-field">
-            <span>Dynamic Energy (Verse ↔ Chorus)</span>
+            <span class="label-with-info">Dynamic Energy (Verse ↔ Chorus) <button type="button" class="info-btn" data-info="dynamic_energy" aria-label="About Dynamic Energy">i</button></span>
             <span class="toggle-row">
               <input id="dynamicEnergyToggle" type="checkbox" />
               <span id="dynamicEnergyLabel">Off (fixed style)</span>
@@ -215,7 +215,7 @@
           </label>
 
           <label class="field toggle-field">
-            <span>Open-Speaker Feedback Guard</span>
+            <span class="label-with-info">Open-Speaker Feedback Guard <button type="button" class="info-btn" data-info="feedback_guard" aria-label="About Feedback Guard">i</button></span>
             <span class="toggle-row">
               <input id="feedbackGuardToggle" type="checkbox" checked />
               <span id="feedbackGuardLabel">On (recommended for mobile / speakers)</span>
@@ -249,7 +249,7 @@
       </div>
 
       <div class="control-group">
-        <div class="group-title">Song-Sheet Setup (No Wrong Chords Ever)</div>
+        <div class="group-title label-with-info">Song-Sheet Setup (No Wrong Chords Ever) <button type="button" class="info-btn" data-info="song_sheet_setup" aria-label="About Song-Sheet Setup">i</button></div>
         <div class="controls-grid">
           <label class="field">
             <span>Starter Song</span>
@@ -265,7 +265,7 @@
           </label>
 
           <label class="field">
-            <span>Ensemble</span>
+            <span class="label-with-info">Ensemble <button type="button" class="info-btn" data-info="tp_ensemble" aria-label="About Ensemble">i</button></span>
             <select id="tpEnsembleSelect">
               <option value="piano" selected>Solo Piano</option>
               <option value="band">One Man Band (Keys + Bass + Drums)</option>
@@ -273,7 +273,7 @@
           </label>
 
           <label class="field">
-            <span>Style</span>
+            <span class="label-with-info">Style <button type="button" class="info-btn" data-info="piano_style" aria-label="About Style">i</button></span>
             <select id="tpStyleSelect">
               <option value="ballad">Ballad</option>
               <option value="sustained" selected>Sustained (Pad / Organ)</option>
@@ -287,7 +287,7 @@
           </label>
 
           <label class="field">
-            <span>Voice</span>
+            <span class="label-with-info">Voice <button type="button" class="info-btn" data-info="voice" aria-label="About Voice">i</button></span>
             <select id="tpVoiceSelect">
               <option value="keep">Keep Keyboard Voice (No PC)</option>
               <option value="0">Acoustic Piano</option>
@@ -300,7 +300,7 @@
           </label>
 
           <label class="field toggle-field">
-            <span>Loop Song</span>
+            <span class="label-with-info">Loop Song <button type="button" class="info-btn" data-info="tp_loop" aria-label="About Loop Song">i</button></span>
             <span class="toggle-row">
               <input id="tpLoopToggle" type="checkbox" checked />
               <span>Repeat automatically at end</span>
@@ -413,6 +413,14 @@
       <div id="pianoKeyboard" class="piano"></div>
     </section>
   </main>
+
+  <div id="infoPopover" class="info-popover hidden" role="dialog" aria-live="polite">
+    <div class="info-popover-header">
+      <strong id="infoPopoverTitle"></strong>
+      <button type="button" id="infoPopoverClose" class="info-popover-close" aria-label="Close info">×</button>
+    </div>
+    <p id="infoPopoverBody" class="info-popover-body"></p>
+  </div>
 
   <script type="module" src="app.js"></script>
 </body>

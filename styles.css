@@ -821,3 +821,93 @@ h1 {
   border-radius: 999px;
   padding: 2px 10px;
 }
+
+/* Circular Info Buttons & Viewport-Clamped Popover */
+.label-with-info {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.info-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 17px;
+  height: 17px;
+  padding: 0;
+  border-radius: 50%;
+  border: 1px solid #3c4654;
+  background: rgba(88, 166, 255, 0.08);
+  color: var(--muted);
+  font-family: Georgia, serif;
+  font-size: 0.7rem;
+  font-style: italic;
+  font-weight: 700;
+  line-height: 1;
+  text-transform: none;
+  letter-spacing: 0;
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: border-color 0.15s ease, color 0.15s ease, background 0.15s ease, transform 0.08s ease;
+}
+
+.info-btn:hover,
+.info-btn:focus-visible,
+.info-btn.active {
+  border-color: var(--cyan);
+  color: var(--cyan);
+  background: rgba(57, 208, 216, 0.16);
+  outline: none;
+  transform: scale(1.06);
+}
+
+.info-popover {
+  position: fixed;
+  z-index: 1000;
+  width: min(310px, calc(100vw - 24px));
+  background: #161d27;
+  border: 1px solid rgba(57, 208, 216, 0.55);
+  border-radius: 10px;
+  padding: 12px 14px;
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.55);
+  color: #d8e1eb;
+  font-size: 0.84rem;
+  line-height: 1.48;
+}
+
+.info-popover.hidden {
+  display: none;
+}
+
+.info-popover-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 6px;
+  color: var(--cyan);
+  font-size: 0.86rem;
+}
+
+.info-popover-close {
+  background: transparent;
+  border: none;
+  color: var(--muted);
+  font-size: 1.15rem;
+  line-height: 1;
+  cursor: pointer;
+  padding: 0 2px;
+}
+
+.info-popover-close:hover {
+  color: #fff;
+}
+
+.info-popover-body {
+  margin: 0;
+}
+
+.info-popover-body strong {
+  color: #f0f6fc;
+}
