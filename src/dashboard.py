@@ -132,8 +132,12 @@ def render_dashboard(
         _control_cell("T", "Teleprompter", "Open Song-Sheet", "bold bright_cyan"),
     )
     controls.add_row(
+        _control_cell("I", "AI Studio", "MCP / Sequencer", "bold magenta"),
         _control_cell("R", "Reset", "All Notes Off", "dim"),
+    )
+    controls.add_row(
         _control_cell("Q", "Quit", "Exit cleanly", "dim"),
+        Text(""),
     )
 
     outer = Table.grid(expand=True)
@@ -275,11 +279,11 @@ def render_teleprompter(
     )
     keys.add_row(
         _control_cell("T", "Free Jam", "Exit Teleprompter", "bold bright_white"),
-        _control_cell("R", "Restart", "Back to Bar 1", "dim"),
+        _control_cell("I", "AI Studio", "MCP / Sequencer", "bold magenta"),
     )
     keys.add_row(
+        _control_cell("R", "Restart", "Back to Bar 1", "dim"),
         _control_cell("Q", "Quit", "Exit cleanly", "dim"),
-        Text(""),
     )
 
     outer = Table.grid(expand=True)
@@ -291,5 +295,112 @@ def render_teleprompter(
         Align.left(outer),
         title=f"[bold bright_white]SixthSense Teleprompter[/bold bright_white] [dim]· {teleprompter.title}[/dim]",
         border_style="bright_cyan",
+        padding=(1, 2),
+    )
+
+
+def render_ai_studio(
+    seq_status,
+    detection: ChordDetection,
+    active_notes: set[int],
+    audio_name: str,
+    midi_name: str,
+    style: str,
+    voice: str,
+    channel: int = 1,
+    gate: float = 0.004,
+    bridge_url: str | None = None,
+    last_ai_command: str = "",
+    listen_remaining: float = 0.0,
+    listen_total: float = 0.0,
+    status_text: str = "",
+) -> Panel:
+    """Dedicated AI Studio (MCP + Background Sequencer) view."""
+    notes_str = ", ".join(midi_to_note_name(n) for n in sorted(active_notes)) if active_notes else "(silent)"
+    level_norm = min(1.0, detection.rms / 0.14)
+
+    top = Table.grid(expand=True, padding=(0, 1))
+    top.add_column(ratio=2)
+    top.add_column(ratio=1)
+
+    left = Table.grid(padding=(0, 1))
+    if listen_remaining > 0.0 and listen_total > 0.0:
+        frac = max(0.0, min(1.0, (listen_total - listen_remaining) / listen_total))
+        left.add_row(Text("AI Guitar Listener", style="bold yellow"))
+        left.add_row(Text(f"  LISTENING ({listen_remaining:.1f}s left)...  ", style="bold black on yellow"))
+        left.add_row(_meter_bar(frac, width=26, filled_style="yellow"))
+    elif seq_status.playing:
+        progress = seq_status.current_beat / max(0.25, seq_status.total_beats)
+        chord_tag = f"  [{seq_status.current_chord}]" if seq_status.current_chord else ""
+        loop_tag = " · LOOP" if seq_status.loop else ""
+        left.add_row(Text(f"AI Now Playing ({seq_status.kind.upper()}{loop_tag})", style="bold magenta"))
+        left.add_row(Text(f"  {seq_status.title}{chord_tag}  ", style="bold bright_cyan"))
+        left.add_row(
+            Text.assemble(
+                _meter_bar(progress, width=24, filled_style="magenta"),
+                (f"  Beat {seq_status.current_beat:.1f}/{seq_status.total_beats:.1f} · {seq_status.bpm:.0f} BPM", "dim"),
+            )
+        )
+    else:
+        left.add_row(Text("AI Studio Status", style="bold magenta"))
+        left.add_row(Text("  IDLE — Ready for MCP / AI commands  ", style="bold white"))
+        left.add_row(Text("Ask your AI to play a song, loop a band, or listen to your guitar!", style="dim"))
+
+    right = Table.grid(padding=(0, 1))
+    right.add_row(Text("MCP Local Bridge", style="bold white"))
+    if bridge_url:
+        right.add_row(Text(f"LIVE · {bridge_url}", style="bold green"))
+    else:
+        right.add_row(Text("OFF (bridge disabled)", style="yellow"))
+    right.add_row(Text("Guitar Input Level:", style="dim"))
+    right.add_row(_meter_bar(level_norm, width=20, filled_style="green"))
+
+    top.add_row(left, right)
+
+    info = Table.grid(expand=True, padding=(0, 1))
+    info.add_row(Text(""))
+    if last_ai_command:
+        info.add_row(Text(f"Last AI Cmd : {last_ai_command}", style="bold cyan"))
+    if status_text:
+        info.add_row(Text(f"Session     : {status_text}", style="bold yellow"))
+    info.add_row(Text(f"Piano Notes : {notes_str}", style="bold green"))
+    info.add_row(Text(f"Audio In    : {audio_name}", style="dim"))
+    info.add_row(Text(""))
+    info.add_row(Text("AI Studio Controls (press key to toggle / cycle)", style="bold white"))
+
+    short_midi = midi_name if len(midi_name) <= 18 else midi_name[:17] + "…"
+    keys = Table.grid(expand=True, padding=(0, 2))
+    keys.add_column(ratio=1)
+    keys.add_column(ratio=1)
+    keys.add_row(
+        _control_cell("Space", "Stop AI", "Silence & halt playback", "bold yellow"),
+        _control_cell("P", "MIDI Port", short_midi, "white"),
+    )
+    keys.add_row(
+        _control_cell("S", "Style", style, "white"),
+        _control_cell("C", "Channel", f"Ch {channel}", "white"),
+    )
+    keys.add_row(
+        _control_cell("V", "Voice", voice, "white"),
+        _control_cell("G", "Mic Gate", f"{gate:.3f}", "white"),
+    )
+    keys.add_row(
+        _control_cell("T", "Teleprompter", "Open Song-Sheet", "bold bright_cyan"),
+        _control_cell("I", "Free Jam", "Exit AI Studio", "bold bright_white"),
+    )
+    keys.add_row(
+        _control_cell("R", "Reset", "All Notes Off", "dim"),
+        _control_cell("Q", "Quit", "Exit cleanly", "dim"),
+    )
+
+    outer = Table.grid(expand=True)
+    outer.add_row(top)
+    outer.add_row(info)
+    outer.add_row(keys)
+
+    return Panel(
+        Align.left(outer),
+        title="[bold bright_white]SixthSense AI Studio[/bold bright_white] [dim]· MCP Bridge & Sequencer[/dim]",
+        border_style="magenta",
         padding=(1, 2),
     )

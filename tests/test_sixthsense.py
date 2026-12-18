@@ -604,6 +604,152 @@ class TestSixthSense(unittest.TestCase):
             midi.all_notes_off()
             self.assertEqual(len(midi.active_notes), 0)
 
+    def test_sequencer_midi_export_and_guitar_listen_session(self) -> None:
+        import tempfile
+        import time
+        from pathlib import Path
+        import mido
+        from src.bridge import GuitarListenSession
+        from src.sequencer import BackgroundSequencer, export_midi_file, parse_note_to_midi
+
+        # Note parser supports names, sharps, flats, and ints.
+        self.assertEqual(parse_note_to_midi("C4"), 60)
+        self.assertEqual(parse_note_to_midi("F#3"), 54)
+        self.assertEqual(parse_note_to_midi("Bb4"), 70)
+        self.assertEqual(parse_note_to_midi(64), 64)
+
+        with MidiOutput(dry_run=True) as midi:
+            seq = BackgroundSequencer(midi)
+
+            res_chord = seq.play_chord("Am", duration_beats=0.5, bpm=200.0, blocking=True)
+            self.assertEqual(res_chord["chord"], "Am")
+            self.assertFalse(seq.is_playing)
+
+            res_prog = seq.play_progression("C G", bpm=200.0, style="ballad", bars_per_chord=0.25, one_man_band=True)
+            self.assertEqual(res_prog["chords"], ["C", "G"])
+            time.sleep(0.08)
+            seq.stop()
+            self.assertFalse(seq.is_playing)
+            self.assertEqual(len(midi.active_notes), 0)
+
+            res_arr = seq.play_arrangement(
+                notes=[
+                    {"note": "E4", "start_beat": 0.0, "duration_beats": 0.25, "velocity": 85},
+                    {"note": "G4", "start_beat": 0.25, "duration_beats": 0.25, "velocity": 85},
+                ],
+                bpm=220.0,
+                title="Mini Riff",
+            )
+            self.assertEqual(res_arr["note_count"], 2)
+            time.sleep(0.06)
+            seq.stop()
+            self.assertEqual(len(midi.active_notes), 0)
+
+        # Export .mid file and confirm mido reads back note_on messages.
+        with tempfile.TemporaryDirectory() as tmp:
+            mid_path = export_midi_file(Path(tmp) / "test_ai.mid", bpm=100.0, chords="C G Am F", bars_per_chord=1.0)
+            self.assertTrue(mid_path.exists())
+            parsed = mido.MidiFile(str(mid_path))
+            note_ons = [m for m in parsed.tracks[0] if m.type == "note_on"]
+            self.assertGreaterEqual(len(note_ons), 12)
+
+        # GuitarListenSession summarizes chords, riff notes, BPM, and energy cleanly.
+        sess = GuitarListenSession(duration_sec=1.0, start_time=10.0)
+        sess.record(ChordDetection("C", 0, "maj", 0.9, 0.05, True, 92.0, detected_midi=60), now=10.2)
+        sess.record(ChordDetection("G", 7, "maj", 0.88, 0.06, True, 92.0, detected_midi=67), now=10.7)
+        done = sess.record(ChordDetection("G", 7, "maj", 0.9, 0.06, False, 92.0, detected_midi=67), now=11.1)
+        self.assertTrue(done)
+        summary = sess.wait_result(timeout=0.5)
+        self.assertEqual(summary["chord_progression"], "C -> G")
+        self.assertEqual(summary["estimated_bpm"], 92.0)
+        self.assertEqual([n["note"] for n in summary["riff_notes"]], ["C4", "G4"])
+
+    def test_local_bridge_and_ai_studio_view(self) -> None:
+        import json
+        import urllib.request
+        from src.bridge import LocalBridgeServer
+        from src.dashboard import render_ai_studio
+        from src.main import LiveControlState
+
+        with MidiOutput(dry_run=True) as midi:
+            analyzer = AudioAnalyzer(sample_rate=44100)
+            ctrl = LiveControlState(
+                mode="strum_lock",
+                style="ballad",
+                voice="piano",
+                channel=0,
+                gate=0.004,
+                feedback_guard=False,
+                voice_leading=True,
+                include_sevenths=False,
+                midi=midi,
+                analyzer=analyzer,
+                accompanist=Accompanist(style="ballad"),
+                band=OneManBand(style="ballad"),
+                trader=RiffTrader(),
+                looper=ChordLooper(),
+            )
+            bridge = LocalBridgeServer(ctrl.dispatch_bridge, port=0)
+            self.assertTrue(bridge.start())
+            try:
+                # 1. GET /health & /status
+                with urllib.request.urlopen(f"{bridge.url}/health", timeout=2.0) as r:
+                    self.assertTrue(json.loads(r.read().decode())["ok"])
+                with urllib.request.urlopen(f"{bridge.url}/status", timeout=2.0) as r:
+                    st = json.loads(r.read().decode())
+                    self.assertTrue(st["ok"])
+                    self.assertEqual(st["data"]["view"], "jam")
+
+                def post(path: str, payload: dict) -> dict:
+                    req = urllib.request.Request(
+                        f"{bridge.url}/{path}",
+                        data=json.dumps(payload).encode("utf-8"),
+                        headers={"Content-Type": "application/json"},
+                        method="POST",
+                    )
+                    with urllib.request.urlopen(req, timeout=2.0) as resp:
+                        return json.loads(resp.read().decode())
+
+                # 2. POST /play_chord flips UI into AI Studio!
+                res_play = post("play_chord", {"chord": "Em", "duration_beats": 4.0, "bpm": 120.0})
+                self.assertTrue(res_play["ok"])
+                self.assertEqual(ctrl.view, "ai_studio")
+
+                # Render AI Studio panel cleanly.
+                panel = render_ai_studio(
+                    ctrl.sequencer.status(),
+                    ChordDetection(None, None, None, 0.0, 0.03, False, None),
+                    midi.active_notes,
+                    "Mic",
+                    midi.port_name,
+                    ctrl.style,
+                    ctrl.voice,
+                    bridge_url=bridge.url,
+                    last_ai_command=ctrl.last_ai_command,
+                )
+                self.assertIsNotNone(panel)
+
+                # 3. POST /stop halts AI sequencer.
+                res_stop = post("stop", {})
+                self.assertTrue(res_stop["ok"])
+                self.assertFalse(ctrl.sequencer.is_playing)
+
+                # 4. POST /load_teleprompter loads chart and switches UI to Teleprompter!
+                res_tp = post("load_teleprompter", {"title": "AI Indie Jam", "chart": "Em C G D", "bpm": 88, "one_man_band": True})
+                self.assertTrue(res_tp["ok"])
+                self.assertEqual(ctrl.view, "teleprompter")
+                self.assertTrue(ctrl.tp_use_band)
+                self.assertEqual([s.label for s in ctrl.teleprompter.slots], ["Em", "C", "G", "D"])
+
+                # 5. Hotkey [I] toggles AI Studio <-> Free Jam cleanly.
+                ctrl.handle_key("i", now=2.0)
+                self.assertEqual(ctrl.view, "ai_studio")
+                ctrl.handle_key("i", now=2.1)
+                self.assertEqual(ctrl.view, "jam")
+            finally:
+                ctrl.sequencer.stop()
+                bridge.stop()
+
 
 if __name__ == "__main__":
     unittest.main()

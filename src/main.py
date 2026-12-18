@@ -14,9 +14,11 @@ from src.accompanist import STYLES, Accompanist, build_voicing
 from src.analyzer import TRACKING_MODES, AudioAnalyzer, ChordDetection
 from src.audio_in import LiveAudioStream, WavAudioStream, list_audio_inputs
 from src.band import OneManBand
-from src.dashboard import render_dashboard, render_teleprompter
+from src.bridge import DEFAULT_BRIDGE_PORT, GuitarListenSession, LocalBridgeServer
+from src.dashboard import render_ai_studio, render_dashboard, render_teleprompter
 from src.midi_out import VOICES, MidiOutput, find_casio_port, list_midi_outputs, midi_to_note_name
 from src.riff_trader import TRADE_MODES, ChordLooper, RiffTrader
+from src.sequencer import BackgroundSequencer, export_midi_file
 from src.song_sheet import PRESET_SONGS, SongTeleprompter, parse_chart
 
 try:
@@ -70,7 +72,7 @@ class LiveControlState:
         self.sustain_pedal = sustain_pedal
         self.dynamic_energy = dynamic_energy
 
-        self.view = "teleprompter" if view == "teleprompter" else "jam"
+        self.view = view if view in ("jam", "teleprompter", "ai_studio") else "jam"
         self.tp_use_band = (mode == "one_man_band") if tp_use_band is None else tp_use_band
         if teleprompter is not None:
             self.teleprompter = teleprompter
@@ -89,6 +91,9 @@ class LiveControlState:
         self.band = band
         self.trader = trader
         self.looper = looper
+        self.sequencer = BackgroundSequencer(midi)
+        self.listen_session: GuitarListenSession | None = None
+        self.last_ai_command: str = ""
         self.should_quit = False
         self.prompt_custom_chart = False
         self.notice = ""
@@ -125,7 +130,7 @@ class LiveControlState:
         return PRESET_KEYS[self.preset_idx]
 
     def _sync_analyzer_for_view(self) -> None:
-        if self.view == "teleprompter":
+        if self.view in ("teleprompter", "ai_studio"):
             self.analyzer.tracking_mode = "continuous"
             self.analyzer.include_sevenths = True
         else:
@@ -133,12 +138,269 @@ class LiveControlState:
             self.analyzer.include_sevenths = self.include_sevenths
 
     def reset_outputs(self) -> None:
-        """Silence all musical generators without losing current settings."""
+        """Silence all musical generators and any running AI sequencer without losing settings."""
+        self.sequencer.stop()
         self.accompanist.reset(self.midi)
         self.band.reset(self.midi)
         self.trader.reset(self.midi)
         self.looper.reset(self.accompanist, self.midi)
         self.midi.all_notes_off()
+
+    def start_listen_capture(self, seconds: float = 6.0, now: float | None = None) -> GuitarListenSession:
+        """Pause outgoing MIDI and capture a timed window of live guitar input for AI/MCP."""
+        t = time.monotonic() if now is None else now
+        self.view = "ai_studio"
+        self.reset_outputs()
+        self.analyzer.reset()
+        self._sync_analyzer_for_view()
+        sess = GuitarListenSession(duration_sec=seconds, start_time=t)
+        self.listen_session = sess
+        self.last_ai_command = f"listen_to_guitar({sess.duration_sec:.1f}s)"
+        self.set_notice(f"AI listening to guitar ({sess.duration_sec:.1f}s)...", t, duration=sess.duration_sec)
+        return sess
+
+    def dispatch_bridge(self, action: str, payload: dict) -> dict:
+        """Handle a localhost MCP bridge command safely on the shared live hardware."""
+        now = time.monotonic()
+        if action == "status":
+            seq = self.sequencer.status()
+            return {
+                "view": self.view,
+                "mode": self.mode,
+                "style": self.style,
+                "voice": self.voice,
+                "midi_port": self.midi.port_name,
+                "channel": self.channel + 1,
+                "gate": self.gate,
+                "feedback_guard": self.feedback_guard,
+                "voice_leading": self.voice_leading,
+                "humanize": self.humanize,
+                "sustain_pedal": self.sustain_pedal,
+                "dynamic_energy": self.dynamic_energy,
+                "active_notes": [midi_to_note_name(n) for n in sorted(self.midi.active_notes)],
+                "midi_outputs": list_midi_outputs(),
+                "audio_inputs": [{"index": d.index, "name": d.name} for d in list_audio_inputs()],
+                "teleprompter": {
+                    "title": self.teleprompter.title,
+                    "bar": self.teleprompter.index + 1,
+                    "total_bars": len(self.teleprompter.slots),
+                    "current_chord": self.teleprompter.current_slot.label if self.teleprompter.current_slot else None,
+                    "next_chord": self.teleprompter.next_slot.label if self.teleprompter.next_slot else None,
+                    "bpm": self.teleprompter.bpm,
+                    "one_man_band": self.tp_use_band,
+                    "loop_song": self.teleprompter.loop_song,
+                },
+                "sequencer": {
+                    "playing": seq.playing,
+                    "kind": seq.kind,
+                    "title": seq.title,
+                    "bpm": seq.bpm,
+                    "loop": seq.loop,
+                    "current_beat": seq.current_beat,
+                    "total_beats": seq.total_beats,
+                    "current_chord": seq.current_chord,
+                },
+            }
+
+        if action == "configure":
+            if "midi_port" in payload:
+                port_req = payload["midi_port"]
+                self.midi.set_port(None if port_req in (None, "", "dry_run") else str(port_req))
+            if "channel" in payload and payload["channel"] is not None:
+                ch_idx = max(0, min(15, int(payload["channel"]) - 1))
+                self.channel = ch_idx
+                self.midi.set_channel(ch_idx)
+            if "voice" in payload and payload["voice"] in VOICE_KEYS:
+                self.voice_idx = VOICE_KEYS.index(payload["voice"])
+                self.accompanist.base_voice = self.voice
+                self.band.base_voice = self.voice
+                self.midi.set_voice(self.voice)
+            if "style" in payload and payload["style"] in STYLES:
+                self.style_idx = STYLES.index(payload["style"])
+                self.accompanist.style = self.style
+                self.band.style = self.style
+            if "mode" in payload and payload["mode"] in ALL_MODES:
+                self.mode_idx = ALL_MODES.index(payload["mode"])
+                if self.mode in TRADE_MODES:
+                    self.trader.mode = self.mode
+                self._sync_analyzer_for_view()
+            if "one_man_band" in payload and payload["one_man_band"] is not None:
+                self.tp_use_band = bool(payload["one_man_band"])
+            if "gate" in payload and payload["gate"] is not None:
+                self.analyzer.noise_floor = max(0.001, float(payload["gate"]))
+            if "feedback_guard" in payload and payload["feedback_guard"] is not None:
+                self.feedback_guard = bool(payload["feedback_guard"])
+                self.analyzer.feedback_guard = self.feedback_guard
+            if "voice_leading" in payload and payload["voice_leading"] is not None:
+                self.voice_leading = bool(payload["voice_leading"])
+                self.accompanist.voice_leading = self.voice_leading
+                self.band.voice_leading = self.voice_leading
+            if "humanize" in payload and payload["humanize"] is not None:
+                self.humanize = bool(payload["humanize"])
+                self.accompanist.humanize = self.humanize
+                self.band.humanize = self.humanize
+            if "sustain_pedal" in payload and payload["sustain_pedal"] is not None:
+                self.sustain_pedal = bool(payload["sustain_pedal"])
+                self.accompanist.sustain_pedal = self.sustain_pedal
+                self.band.sustain_pedal = self.sustain_pedal
+                if not self.sustain_pedal:
+                    self.midi.set_sustain(False)
+            if "dynamic_energy" in payload and payload["dynamic_energy"] is not None:
+                self.dynamic_energy = bool(payload["dynamic_energy"])
+                self.accompanist.dynamic_energy = self.dynamic_energy
+                self.band.dynamic_energy = self.dynamic_energy
+            self.last_ai_command = f"configure_rig({', '.join(payload.keys())})"
+            self.set_notice("AI updated rig settings", now)
+            return self.dispatch_bridge("status", {})
+
+        if action == "play_chord":
+            self.view = "ai_studio"
+            self.reset_outputs()
+            self._sync_analyzer_for_view()
+            res = self.sequencer.play_chord(
+                chord=str(payload["chord"]),
+                duration_beats=float(payload.get("duration_beats", 4.0)),
+                bpm=float(payload.get("bpm", 90.0)),
+                voice=payload.get("voice"),
+                velocity=int(payload.get("velocity", 80)),
+                sustain=bool(payload.get("sustain", True)),
+            )
+            self.last_ai_command = f"play_chord({res['chord']})"
+            self.set_notice(f"AI playing chord {res['chord']}", now)
+            return res
+
+        if action == "play_progression":
+            self.view = "ai_studio"
+            self.reset_outputs()
+            self._sync_analyzer_for_view()
+            res = self.sequencer.play_progression(
+                chords=str(payload["chords"]),
+                bpm=float(payload.get("bpm", 90.0)),
+                style=str(payload.get("style", self.style)),
+                bars_per_chord=float(payload.get("bars_per_chord", 1.0)),
+                one_man_band=bool(payload.get("one_man_band", False)),
+                voice=payload.get("voice"),
+                loop=bool(payload.get("loop", False)),
+                title=payload.get("title"),
+                voice_leading=self.voice_leading,
+                humanize=self.humanize,
+                sustain_pedal=self.sustain_pedal,
+            )
+            self.last_ai_command = f"play_progression({res['title']}, {res['bpm']:.0f} BPM)"
+            self.set_notice(f"AI playing {res['title']}", now)
+            return res
+
+        if action == "play_arrangement":
+            self.view = "ai_studio"
+            self.reset_outputs()
+            self._sync_analyzer_for_view()
+            res = self.sequencer.play_arrangement(
+                notes=list(payload["notes"]),
+                bpm=float(payload.get("bpm", 100.0)),
+                title=str(payload.get("title", "AI Composition")),
+                loop=bool(payload.get("loop", False)),
+                voice=payload.get("voice"),
+                channel_voices=payload.get("channel_voices"),
+                sustain_events=payload.get("sustain_events"),
+            )
+            self.last_ai_command = f"play_arrangement({res['title']}, {res['note_count']} notes)"
+            self.set_notice(f"AI playing {res['title']}", now)
+            return res
+
+        if action == "stop":
+            self.reset_outputs()
+            self.last_ai_command = "stop_playback()"
+            self.set_notice("AI playback stopped", now)
+            return {"stopped": True}
+
+        if action == "listen_to_guitar":
+            seconds = float(payload.get("seconds", 6.0))
+            if "gate" in payload and payload["gate"] is not None:
+                self.analyzer.noise_floor = max(0.001, float(payload["gate"]))
+            sess = self.start_listen_capture(seconds=seconds, now=now)
+            result = sess.wait_result(timeout=seconds + 3.0)
+            if self.listen_session is sess:
+                self.listen_session = None
+            return result
+
+        if action == "load_teleprompter":
+            self.reset_outputs()
+            preset_key = payload.get("preset")
+            if preset_key and preset_key in PRESET_SONGS:
+                self.load_preset(str(preset_key), now=now)
+            else:
+                chart_text = str(payload.get("chart", ""))
+                title = str(payload.get("title", "AI Song Chart"))
+                if not self.load_custom_chart(chart_text, now=now, title=title):
+                    raise ValueError(f"No valid chords found in chart '{chart_text}'.")
+            if "bpm" in payload and payload["bpm"] is not None:
+                bpm_v = max(40.0, min(200.0, float(payload["bpm"])))
+                self.teleprompter.bpm = bpm_v
+                self.accompanist.default_bpm = bpm_v
+                self.band.default_bpm = bpm_v
+            if "style" in payload and payload["style"] in STYLES:
+                self.style_idx = STYLES.index(payload["style"])
+                self.accompanist.style = self.style
+                self.band.style = self.style
+            if "one_man_band" in payload and payload["one_man_band"] is not None:
+                self.tp_use_band = bool(payload["one_man_band"])
+            if "loop_song" in payload and payload["loop_song"] is not None:
+                self.teleprompter.loop_song = bool(payload["loop_song"])
+            self.view = "teleprompter"
+            self._sync_analyzer_for_view()
+            self.last_ai_command = f"load_teleprompter({self.teleprompter.title})"
+            return {
+                "view": self.view,
+                "title": self.teleprompter.title,
+                "bars": len(self.teleprompter.slots),
+                "bpm": self.teleprompter.bpm,
+                "style": self.style,
+                "one_man_band": self.tp_use_band,
+            }
+
+        if action == "control_teleprompter":
+            cmd = str(payload.get("action", "")).lower().strip()
+            if cmd == "next":
+                self.teleprompter.step_next(now)
+            elif cmd == "prev":
+                self.teleprompter.step_prev(now)
+            elif cmd == "restart":
+                self.teleprompter.restart(now)
+                self.reset_outputs()
+            elif cmd == "jump_to":
+                self.teleprompter.jump_to(int(payload.get("bar_index", 0)), now)
+            elif cmd in ("jam", "free_jam"):
+                self.view = "jam"
+                self.reset_outputs()
+                self._sync_analyzer_for_view()
+            elif cmd in ("teleprompter", "ai_studio"):
+                self.view = cmd
+                self.reset_outputs()
+                self._sync_analyzer_for_view()
+            else:
+                raise ValueError(f"Unknown control_teleprompter action '{cmd}'.")
+            self.last_ai_command = f"control_teleprompter({cmd})"
+            return {
+                "view": self.view,
+                "bar": self.teleprompter.index + 1,
+                "total_bars": len(self.teleprompter.slots),
+                "current_chord": self.teleprompter.current_slot.label if self.teleprompter.current_slot else None,
+            }
+
+        if action == "export_midi":
+            out_path = export_midi_file(
+                output_path=str(payload["output_path"]),
+                bpm=float(payload.get("bpm", 90.0)),
+                notes=payload.get("notes"),
+                chords=payload.get("chords"),
+                bars_per_chord=float(payload.get("bars_per_chord", 1.0)),
+                channel=int(payload.get("channel", self.channel + 1)),
+            )
+            self.last_ai_command = f"export_midi({out_path.name})"
+            self.set_notice(f"Exported MIDI -> {out_path.name}", now)
+            return {"saved_path": str(out_path.resolve())}
+
+        raise ValueError(f"Unknown bridge action '{action}'.")
 
     def load_preset(self, preset_key: str, now: float | None = None) -> None:
         """Load one of the built-in starter songs into the Teleprompter."""
@@ -200,11 +462,26 @@ class LiveControlState:
         now = time.monotonic() if now is None else now
 
         if k == "q":
+            self.sequencer.stop()
             self.should_quit = True
             return
 
+        if k == " ":
+            if self.view == "ai_studio" or self.sequencer.is_playing:
+                self.reset_outputs()
+                self.set_notice("AI playback stopped", now)
+            return
+
+        if k == "i":
+            self.view = "jam" if self.view == "ai_studio" else "ai_studio"
+            self.reset_outputs()
+            self.analyzer.reset()
+            self._sync_analyzer_for_view()
+            self.set_notice("AI Studio (MCP Ready)" if self.view == "ai_studio" else f"Free Jam -> {self.mode}", now)
+            return
+
         if k == "t":
-            self.view = "teleprompter" if self.view == "jam" else "jam"
+            self.view = "jam" if self.view == "teleprompter" else "teleprompter"
             self.reset_outputs()
             self.analyzer.reset()
             self._sync_analyzer_for_view()
@@ -406,6 +683,17 @@ def _parse_args() -> argparse.Namespace:
         default=None,
         help="Launch Song-Sheet Teleprompter from a text file containing chords.",
     )
+    parser.add_argument(
+        "--ai-studio",
+        action="store_true",
+        help="Launch directly into AI Studio (MCP Bridge & Sequencer) view.",
+    )
+    parser.add_argument(
+        "--bridge-port",
+        type=int,
+        default=DEFAULT_BRIDGE_PORT,
+        help=f"Localhost port for MCP bridge (default: {DEFAULT_BRIDGE_PORT}; 0 disables bridge).",
+    )
     parser.add_argument("--no-ui", action="store_true", help="Disable the Rich live dashboard and print plain logs.")
     return parser.parse_args()
 
@@ -501,6 +789,8 @@ def main() -> None:
     teleprompter, start_view, init_style, init_bpm = _build_initial_teleprompter(args, console)
     if teleprompter is None:
         return
+    if args.ai_studio:
+        start_view = "ai_studio"
 
     analyzer_mode = args.mode if args.mode in TRACKING_MODES else "strum_lock"
     accompanist = Accompanist(
@@ -563,6 +853,11 @@ def main() -> None:
                 preset_key=args.preset or PRESET_KEYS[0],
                 tp_use_band=args.mode == "one_man_band",
             )
+            bridge: LocalBridgeServer | None = None
+            if args.bridge_port > 0:
+                bridge = LocalBridgeServer(ctrl.dispatch_bridge, port=args.bridge_port)
+                bridge.start()
+
             initial = ChordDetection(None, None, None, 0.0, 0.0, False, init_bpm if start_view == "teleprompter" else None)
 
             def step(chunk, sim_time: float | None = None) -> tuple[ChordDetection, str]:
@@ -570,6 +865,30 @@ def main() -> None:
                 key = _poll_keypress()
                 if key:
                     ctrl.handle_key(key, now=now)
+
+                # If AI/MCP is actively listening to the user's guitar, capture pure audio without piano notes.
+                active_listen = ctrl.listen_session
+                if active_listen is not None:
+                    raw_det = analyzer.process_chunk(chunk, timestamp=now)
+                    finished = active_listen.record(raw_det, now)
+                    if finished and ctrl.listen_session is active_listen:
+                        ctrl.listen_session = None
+                    rem = active_listen.remaining_sec(now)
+                    return raw_det, f"AI LISTENING TO GUITAR ({rem:.1f}s remaining)..."
+
+                if ctrl.view == "ai_studio":
+                    raw_det = analyzer.process_chunk(
+                        chunk,
+                        timestamp=now,
+                        active_midi_notes=midi.active_notes,
+                    )
+                    seq_st = ctrl.sequencer.status()
+                    default_st = (
+                        f"AI Playing: {seq_st.title}"
+                        if seq_st.playing
+                        else "AI Studio ready — press [Space] to stop playback"
+                    )
+                    return raw_det, (ctrl.active_notice(now) or default_st)
 
                 if ctrl.view == "teleprompter":
                     last_trig = band.last_trigger_time if ctrl.tp_use_band else accompanist.last_trigger_time
@@ -654,6 +973,24 @@ def main() -> None:
                                 last_log = line
                 else:
                     def render(det: ChordDetection, status: str):
+                        if ctrl.view == "ai_studio":
+                            ls = ctrl.listen_session
+                            return render_ai_studio(
+                                ctrl.sequencer.status(),
+                                det,
+                                midi.active_notes,
+                                audio.device_name,
+                                midi.port_name,
+                                ctrl.style,
+                                ctrl.voice,
+                                channel=ctrl.channel + 1,
+                                gate=ctrl.gate,
+                                bridge_url=bridge.url if (bridge and bridge.is_running) else None,
+                                last_ai_command=ctrl.last_ai_command,
+                                listen_remaining=ls.remaining_sec() if ls else 0.0,
+                                listen_total=ls.duration_sec if ls else 0.0,
+                                status_text=status,
+                            )
                         if ctrl.view == "teleprompter":
                             active_tier = band.energy.tier if ctrl.tp_use_band else accompanist.energy.tier
                             return render_teleprompter(
@@ -744,6 +1081,10 @@ def main() -> None:
                                 live.update(render(det, status))
             except KeyboardInterrupt:
                 pass
+            finally:
+                ctrl.sequencer.stop()
+                if bridge is not None:
+                    bridge.stop()
 
 
 if __name__ == "__main__":
