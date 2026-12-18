@@ -1,4 +1,4 @@
-import { NOTE_NAMES } from "./analyzer.js?v=053";
+import { NOTE_NAMES } from "./analyzer.js?v=054";
 
 const FLAT_TO_SHARP = {
   DB: "C#",
@@ -141,6 +141,13 @@ export const PRESET_SONGS = {
     bpm: 90,
     style: "blues_shuffle",
     chart: "[Verse] D A G D | D A G D | [Chorus] G G D D | A G D D",
+  },
+  jolene: {
+    title: "Jolene",
+    artist: "Dolly Parton",
+    bpm: 110,
+    style: "arpeggio",
+    chart: "[Chorus] Am C G Am | G Em Am Am | [Verse] Am C G Am | G G Am Am",
   },
 };
 
