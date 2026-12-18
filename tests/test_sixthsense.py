@@ -750,6 +750,110 @@ class TestSixthSense(unittest.TestCase):
                 ctrl.sequencer.stop()
                 bridge.stop()
 
+    def test_mcp_server_registration_standalone_and_attached_modes(self) -> None:
+        import tempfile
+        from pathlib import Path
+        from src.bridge import LocalBridgeServer
+        from src.main import LiveControlState
+        from src.mcp_server import SixthSenseBackend, create_mcp_server
+
+        # 1. Verify all 10 MCP tools are registered cleanly on MCPServer.
+        import asyncio
+
+        standalone_be = SixthSenseBackend(dry_run=True, allow_bridge=False)
+        try:
+            server = create_mcp_server(standalone_be)
+            tool_names = {t.name for t in asyncio.run(server.list_tools())}
+            expected = {
+                "get_status",
+                "configure_rig",
+                "play_chord",
+                "play_progression",
+                "play_arrangement",
+                "stop_playback",
+                "listen_to_guitar",
+                "load_teleprompter_song",
+                "control_teleprompter",
+                "export_midi",
+            }
+            self.assertEqual(tool_names, expected)
+
+            # 2. Standalone Mode end-to-end tool dispatch (with wait=True for call-and-response).
+            st = standalone_be.dispatch("status")
+            self.assertEqual(st["backend_mode"], "standalone")
+
+            cfg = standalone_be.dispatch("configure", {"voice": "electric_piano", "channel": 4, "style": "arpeggio"})
+            self.assertEqual(cfg["voice"], "electric_piano")
+            self.assertEqual(cfg["channel"], 4)
+            self.assertEqual(cfg["style"], "arpeggio")
+
+            c_res = standalone_be.dispatch("play_chord", {"chord": "Em", "duration_beats": 0.25, "bpm": 200.0, "wait": True})
+            self.assertEqual(c_res["chord"], "Em")
+            self.assertEqual(c_res["backend_mode"], "standalone")
+
+            p_res = standalone_be.dispatch(
+                "play_progression",
+                {"chords": "Am G", "bpm": 200.0, "bars_per_chord": 0.25, "wait": True},
+            )
+            self.assertEqual(p_res["chords"], ["Am", "G"])
+
+            a_res = standalone_be.dispatch(
+                "play_arrangement",
+                {
+                    "notes": [{"note": "A4", "start_beat": 0.0, "duration_beats": 0.25}],
+                    "bpm": 220.0,
+                    "title": "Test Reply",
+                    "wait": True,
+                },
+            )
+            self.assertEqual(a_res["note_count"], 1)
+
+            with tempfile.TemporaryDirectory() as tmp:
+                exp = standalone_be.dispatch(
+                    "export_midi",
+                    {"output_path": str(Path(tmp) / "mcp_out.mid"), "chords": "C G Am F", "bpm": 96.0},
+                )
+                self.assertTrue(Path(exp["saved_path"]).exists())
+        finally:
+            standalone_be.close()
+
+        # 3. Attached Mode: SixthSenseBackend auto-detects running LocalBridgeServer!
+        with MidiOutput(dry_run=True) as midi:
+            ctrl = LiveControlState(
+                mode="strum_lock",
+                style="ballad",
+                voice="piano",
+                channel=0,
+                gate=0.004,
+                feedback_guard=False,
+                voice_leading=True,
+                include_sevenths=False,
+                midi=midi,
+                analyzer=AudioAnalyzer(sample_rate=44100),
+                accompanist=Accompanist(style="ballad"),
+                band=OneManBand(style="ballad"),
+                trader=RiffTrader(),
+                looper=ChordLooper(),
+            )
+            bridge = LocalBridgeServer(ctrl.dispatch_bridge, port=0)
+            self.assertTrue(bridge.start())
+            attached_be = SixthSenseBackend(bridge_port=bridge.port, dry_run=True, allow_bridge=True)
+            try:
+                st_att = attached_be.dispatch("status")
+                self.assertEqual(st_att["backend_mode"], "attached_ui")
+                self.assertEqual(st_att["view"], "jam")
+
+                attached_be.dispatch("play_chord", {"chord": "G", "duration_beats": 0.25, "bpm": 200.0, "wait": True})
+                self.assertEqual(ctrl.view, "ai_studio")
+
+                attached_be.dispatch("load_teleprompter", {"title": "AI Song", "chart": "G D Em C", "bpm": 86})
+                self.assertEqual(ctrl.view, "teleprompter")
+                self.assertEqual([s.label for s in ctrl.teleprompter.slots], ["G", "D", "Em", "C"])
+            finally:
+                attached_be.close()
+                ctrl.sequencer.stop()
+                bridge.stop()
+
 
 if __name__ == "__main__":
     unittest.main()

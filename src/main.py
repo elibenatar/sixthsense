@@ -264,6 +264,7 @@ class LiveControlState:
                 voice=payload.get("voice"),
                 velocity=int(payload.get("velocity", 80)),
                 sustain=bool(payload.get("sustain", True)),
+                blocking=bool(payload.get("wait", False)),
             )
             self.last_ai_command = f"play_chord({res['chord']})"
             self.set_notice(f"AI playing chord {res['chord']}", now)
@@ -285,6 +286,7 @@ class LiveControlState:
                 voice_leading=self.voice_leading,
                 humanize=self.humanize,
                 sustain_pedal=self.sustain_pedal,
+                wait=bool(payload.get("wait", False)),
             )
             self.last_ai_command = f"play_progression({res['title']}, {res['bpm']:.0f} BPM)"
             self.set_notice(f"AI playing {res['title']}", now)
@@ -302,6 +304,7 @@ class LiveControlState:
                 voice=payload.get("voice"),
                 channel_voices=payload.get("channel_voices"),
                 sustain_events=payload.get("sustain_events"),
+                wait=bool(payload.get("wait", False)),
             )
             self.last_ai_command = f"play_arrangement({res['title']}, {res['note_count']} notes)"
             self.set_notice(f"AI playing {res['title']}", now)
@@ -689,6 +692,11 @@ def _parse_args() -> argparse.Namespace:
         help="Launch directly into AI Studio (MCP Bridge & Sequencer) view.",
     )
     parser.add_argument(
+        "--mcp",
+        action="store_true",
+        help="Run as an MCP server over stdio for AI clients (Antigravity, Claude Desktop, Cursor).",
+    )
+    parser.add_argument(
         "--bridge-port",
         type=int,
         default=DEFAULT_BRIDGE_PORT,
@@ -785,6 +793,19 @@ def main() -> None:
     audio_device: int | str | None = args.audio_device
     if audio_device is not None and audio_device.isdigit():
         audio_device = int(audio_device)
+
+    if args.mcp:
+        from src.mcp_server import run_mcp_stdio
+
+        run_mcp_stdio(
+            bridge_port=args.bridge_port,
+            midi_port=args.midi_port,
+            channel=channel_idx,
+            voice=args.voice,
+            audio_device=audio_device,
+            dry_run=args.dry_run,
+        )
+        return
 
     teleprompter, start_view, init_style, init_bpm = _build_initial_teleprompter(args, console)
     if teleprompter is None:

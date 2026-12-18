@@ -222,6 +222,7 @@ class BackgroundSequencer:
         voice_leading: bool = True,
         humanize: bool = True,
         sustain_pedal: bool = True,
+        wait: bool = False,
     ) -> dict[str, Any]:
         """Play a chord progression through SixthSense's voice-led Accompanist or OneManBand."""
         slots = parse_chart(chords)
@@ -306,6 +307,8 @@ class BackgroundSequencer:
             loop=loop,
             total_beats=total_beats,
         )
+        if wait and not loop and self._thread is not None:
+            self._thread.join(timeout=(total_beats * 60.0 / bpm_val) + 2.0)
         return {
             "title": display_title,
             "chords": [s.label for s in slots],
@@ -326,6 +329,7 @@ class BackgroundSequencer:
         voice: str | None = None,
         channel_voices: dict[int | str, str | int] | None = None,
         sustain_events: list[dict[str, Any]] | None = None,
+        wait: bool = False,
     ) -> dict[str, Any]:
         """Play a full multi-track polyphonic arrangement with exact beat timings.
 
@@ -419,6 +423,8 @@ class BackgroundSequencer:
             loop=loop,
             total_beats=total_beats,
         )
+        if wait and not loop and self._thread is not None:
+            self._thread.join(timeout=(total_beats * 60.0 / bpm_val) + 2.0)
         return {
             "title": title,
             "note_count": len(parsed_notes),

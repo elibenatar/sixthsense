@@ -45,7 +45,8 @@ Translates detected chords into **voice-led**, **humanized** piano inversions (w
 | `alberti` | Rolling `Root → 5th → 3rd → 5th` pop/classical eighth-note pattern. |
 | `coldplay_pulse` | Driving eighth-note chord pulses with dynamic accents on beats 1 and 3. |
 
-**Interactive Jam Modes (`--mode` & Song-Sheet Teleprompter):**
+**Interactive Jam Modes (`--mode`, Teleprompter & AI Studio):**
+* **AI Studio & MCP Bandmate (`[I]` in UI, `--ai-studio`, `--mcp`):** Connect any MCP-compatible AI client (Antigravity, Claude Desktop, Cursor) to your USB-MIDI keyboard and guitar! The AI can invent and loop chord progressions, perform two-handed polyphonic songs, listen to your guitar for a few seconds and immediately back you up, push custom charts into Teleprompter, or export `.mid` files.
 * **Song-Sheet Teleprompter (`[T]` in UI, or `--preset` / `--song` / `--song-file`):** Press **`[T]`** anytime from the main dashboard (no CLI flags required!) to open the dedicated music-stand view (`PREVIOUS | CURRENT CHORD | NEXT UP ->`). Cycle built-in starter songs with **`[A]`**, type/paste a custom chord chart live with **`[W]`**, and toggle Solo Piano / One Man Band with **`[O]`**. SixthSense listens to your guitar **only** to decide whether you are still on the current bar or have moved to the next chord—so it advances bar-by-bar at your exact speed and **never plays a wrong chord**.
 * **One Man Band (`one_man_band`):** Drives 3 instruments simultaneously on your keyboard — **Keys/Chords** (Ch 1), **Acoustic Bass** (Ch 2), and **Drums** (Ch 10: kick on 1 & 3, snare on 2 & 4, hi-hat on 8ths, plus reggae one-drop / blues shuffle / rock variations synced to your style!).
 * **Call-and-Response Trade Riffs (`trade_mirror`, `trade_harmony`, `trade_answer`):** Play a short guitar riff and pause (~0.45s)—SixthSense hands off to the piano to echo it back, harmonize it a 3rd above, or answer with a minor-pentatonic phrase.
@@ -121,13 +122,52 @@ python -m src.main --wav path\to\guitar.wav --dry-run
 | `--preset KEY` | `None` | Launch dedicated **Song-Sheet Teleprompter** with a starter song (`let_it_be`, `knockin`, `zombie`, `wagon_wheel`, `rising_sun`, `blues_e`). |
 | `--song CHART` | `None` | Launch dedicated **Song-Sheet Teleprompter** with an inline chord chart (e.g. `"C G Am F | C G F C"`). |
 | `--song-file PATH` | `None` | Launch dedicated **Song-Sheet Teleprompter** from a `.txt` chord-chart file. |
+| `--ai-studio` | `False` | Launch directly into the **AI Studio** (MCP Bridge & Sequencer) view. |
+| `--mcp` | `False` | Run SixthSense as an **MCP Server over stdio** for AI clients. |
+| `--bridge-port PORT` | `8765` | Localhost port for the live UI ↔ MCP bridge (`0` disables bridge). |
 | `--dry-run` | `False` | Run without opening a physical MIDI output port. |
 | `--no-ui` | `False` | Print plain text updates instead of the Rich terminal dashboard. |
 
 ### Live Keyboard Shortcuts (While Running — Zero CLI Required)
 Press single keys anytime in the terminal (or double-clicked `sixthsense.exe`) without restarting:
-* **Free Jam:** `[T]` Open Teleprompter · `[M]` Mode · `[S]` Style · `[V]` Voice · `[C]` MIDI Channel · `[P]` MIDI Port · `[G]` Mic Gate · `[E]` Dynamic Energy · `[F]` Feedback Guard · `[L]` Voice Leading · `[H]` Humanize · `[U]` Sustain CC64 · `[7]` +7ths · `[K]` Lock Loop · `[R]` Reset · `[Q]` Quit
-* **Song-Sheet Teleprompter:** `[T]` Back to Free Jam · `[A]` Cycle Song Presets · `[W]` Write/Paste Custom Chart · `[N]` Next Bar · `[B]` Prev Bar · `[O]` Solo Piano / One Man Band · `[X]` Loop Song · `[S]` Style · `[V]` Voice · `[P]` MIDI Port · `[C]` Channel · `[G]` Mic Gate · `[E]` Dynamic Energy · `[F]` Feedback Guard · `[L]` Voice Leading · `[H]` Humanize · `[U]` Sustain CC64 · `[R]` Restart Song · `[Q]` Quit
+* **Free Jam:** `[T]` Open Teleprompter · `[I]` Open AI Studio · `[M]` Mode · `[S]` Style · `[V]` Voice · `[C]` MIDI Channel · `[P]` MIDI Port · `[G]` Mic Gate · `[E]` Dynamic Energy · `[F]` Feedback Guard · `[L]` Voice Leading · `[H]` Humanize · `[U]` Sustain CC64 · `[7]` +7ths · `[K]` Lock Loop · `[R]` Reset · `[Q]` Quit
+* **Song-Sheet Teleprompter:** `[T]` Back to Free Jam · `[I]` Open AI Studio · `[A]` Cycle Song Presets · `[W]` Write/Paste Custom Chart · `[N]` Next Bar · `[B]` Prev Bar · `[O]` Solo Piano / One Man Band · `[X]` Loop Song · `[S]` Style · `[V]` Voice · `[P]` MIDI Port · `[C]` Channel · `[G]` Mic Gate · `[E]` Dynamic Energy · `[F]` Feedback Guard · `[L]` Voice Leading · `[H]` Humanize · `[U]` Sustain CC64 · `[R]` Restart Song · `[Q]` Quit
+* **AI Studio (MCP):** `[Space]` Stop AI Playback · `[T]` Teleprompter · `[I]` Back to Free Jam · `[P]` MIDI Port · `[C]` Channel · `[V]` Voice · `[S]` Style · `[G]` Mic Gate · `[R]` Reset · `[Q]` Quit
+
+---
+
+## MCP Server Setup (AI Bandmate Mode)
+
+SixthSense includes a built-in **Model Context Protocol (MCP)** server with **10 musical tools** (`get_status`, `configure_rig`, `play_chord`, `play_progression`, `play_arrangement`, `stop_playback`, `listen_to_guitar`, `load_teleprompter_song`, `control_teleprompter`, `export_midi`).
+
+* **Attached Mode (Recommended):** Keep `sixthsense.exe` (or `python -m src.main`) open—the MCP server automatically detects the live localhost bridge (`http://127.0.0.1:8765`), avoiding Windows USB-MIDI port conflicts while showing AI playback live in **AI Studio** and pushing charts straight to **Teleprompter**.
+* **Standalone Mode:** If `sixthsense.exe` isn't open, the MCP server connects directly to your USB-MIDI keyboard and microphone on demand.
+
+Add this entry to your MCP client config (Antigravity, Claude Desktop, Cursor, etc.):
+
+```json
+{
+  "mcpServers": {
+    "sixthsense": {
+      "command": "C:\\path\\to\\sixthsense.exe",
+      "args": ["--mcp"]
+    }
+  }
+}
+```
+
+Or run directly from your Python virtual environment:
+
+```json
+{
+  "mcpServers": {
+    "sixthsense": {
+      "command": "C:\\path\\to\\casiotone-accompanist\\.venv\\Scripts\\python.exe",
+      "args": ["-m", "src.mcp_server"]
+    }
+  }
+}
+```
 
 ---
 
@@ -137,4 +177,4 @@ Press single keys anytime in the terminal (or double-clicked `sixthsense.exe`) w
 python -m unittest discover -s tests -v
 ```
 
-Tests verify MIDI helpers, chord detection, feedback guard, time-based hysteresis, strum-lock/individual modes, smooth voice leading, humanization, sustain CC 64, One Man Band, Dynamic Energy Following, Song-Sheet Smart Teleprompter tracking, all 8 accompaniment styles, all 3 Trade Riffs modes, and the 4-chord looper.
+Tests verify MIDI helpers, chord detection, feedback guard, time-based hysteresis, strum-lock/individual modes, smooth voice leading, humanization, sustain CC 64, One Man Band, Dynamic Energy Following, Song-Sheet Smart Teleprompter tracking, Background MIDI Sequencer, `.mid` export, Localhost MCP Bridge, and MCP Server (both Standalone and Attached modes).
