@@ -230,11 +230,22 @@ export class WebSongTeleprompter {
       };
     }
 
+    // Require real gated chroma signal (not room-hiss RMS) so silence never false-triggers bars.
+    let hasSignal = false;
+    if (detection.chroma) {
+      for (let i = 0; i < detection.chroma.length; i++) {
+        if (detection.chroma[i] > 1e-4) {
+          hasSignal = true;
+          break;
+        }
+      }
+    }
+
     // Wait for first chord to start the song.
     if (this.index < 0) {
       const first = this.slots[0];
-      this.nextScore = scoreSlotAgainstChroma(first, detection.chroma);
-      if (detection.rms > 0 && (this.nextScore >= 0.45 || detection.strumDetected)) {
+      this.nextScore = hasSignal ? scoreSlotAgainstChroma(first, detection.chroma) : 0;
+      if (hasSignal && (this.nextScore >= 0.45 || (detection.strumDetected && this.nextScore >= 0.3))) {
         this.index = 0;
         this.lastAdvanceTime = nowSec;
         this._nextMatchSince = null;
@@ -248,15 +259,18 @@ export class WebSongTeleprompter {
 
     const curr = this.slots[this.index];
     const nxt = this.nextSlot;
-    this.currScore = scoreSlotAgainstChroma(curr, detection.chroma);
-    this.nextScore = nxt ? scoreSlotAgainstChroma(nxt, detection.chroma) : 0;
+    this.currScore = hasSignal ? scoreSlotAgainstChroma(curr, detection.chroma) : 0;
+    this.nextScore = nxt && hasSignal ? scoreSlotAgainstChroma(nxt, detection.chroma) : 0;
 
     const elapsed = nowSec - this.lastAdvanceTime;
-    if (nxt && detection.rms > 0) {
+    if (nxt && hasSignal) {
       const sameChord = nxt.root === curr.root && nxt.quality === curr.quality;
       if (sameChord) {
         const barSec = (60 / this.bpm) * this.beatsPerSlot;
-        if ((detection.strumDetected && elapsed >= barSec * 0.72) || elapsed >= barSec * 1.05) {
+        if (
+          this.currScore >= 0.32 &&
+          ((detection.strumDetected && elapsed >= barSec * 0.72) || elapsed >= barSec * 1.05)
+        ) {
           this.stepNext(nowSec);
         }
       } else {
@@ -271,6 +285,8 @@ export class WebSongTeleprompter {
           this._nextMatchSince = null;
         }
       }
+    } else {
+      this._nextMatchSince = null;
     }
 
     const active = this.slots[this.index];

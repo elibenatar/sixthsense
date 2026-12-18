@@ -83,6 +83,7 @@ export class WebAudioAnalyzer {
     this.lastStrumTime = -10;
     this.silenceSince = null;
     this.strumTimes = [];
+    this._smoothedBpm = null;
     this.candidateLabel = null;
     this.candidateSince = 0;
     this.stableChord = null;
@@ -96,20 +97,35 @@ export class WebAudioAnalyzer {
     this.bassMaxBin = Math.min(this.maxBin, Math.ceil(230 / this.freqStep));
   }
 
-  estimateBpm() {
-    if (this.strumTimes.length < 3) return null;
+  estimateBpm(updateSmoothing = false) {
+    if (this.strumTimes.length < 3) return this._smoothedBpm !== null ? Math.round(this._smoothedBpm * 10) / 10 : null;
     const intervals = [];
     for (let i = 1; i < this.strumTimes.length; i++) {
       const dt = this.strumTimes[i] - this.strumTimes[i - 1];
       if (dt >= 0.25 && dt <= 1.5) intervals.push(dt);
     }
-    if (intervals.length < 2) return null;
+    if (intervals.length < 2) return this._smoothedBpm !== null ? Math.round(this._smoothedBpm * 10) / 10 : null;
     intervals.sort((a, b) => a - b);
-    const median = intervals[Math.floor(intervals.length / 2)];
-    let bpm = 60 / median;
-    while (bpm < 60) bpm *= 2;
-    while (bpm > 170) bpm /= 2;
-    return Math.round(bpm * 10) / 10;
+    const med = intervals[Math.floor(intervals.length / 2)];
+    const inliers = intervals.filter((dt) => dt >= med * 0.65 && dt <= med * 1.45);
+    const useList = inliers.length >= 2 ? inliers : intervals;
+    const median = useList[Math.floor(useList.length / 2)];
+    let rawBpm = 60 / median;
+    while (rawBpm < 60) rawBpm *= 2;
+    while (rawBpm > 170) rawBpm /= 2;
+
+    if (!updateSmoothing) {
+      const out = this._smoothedBpm !== null ? this._smoothedBpm : rawBpm;
+      return Math.round(out * 10) / 10;
+    }
+
+    if (this._smoothedBpm === null) {
+      this._smoothedBpm = rawBpm;
+    } else {
+      const step = Math.max(-12, Math.min(12, (rawBpm - this._smoothedBpm) * 0.3));
+      this._smoothedBpm = Math.max(60, Math.min(170, this._smoothedBpm + step));
+    }
+    return Math.round(this._smoothedBpm * 10) / 10;
   }
 
   processFrame(timeDomain, freqDb, nowSec, activeMidiNotes = null, lastPianoTriggerTime = -10) {
@@ -136,9 +152,14 @@ export class WebAudioAnalyzer {
       nowSec - this.lastStrumTime > 0.14
     ) {
       strumDetected = true;
+      if (nowSec - this.lastStrumTime > 4.0) {
+        this.strumTimes = [];
+        this._smoothedBpm = null;
+      }
       this.lastStrumTime = nowSec;
       this.strumTimes.push(nowSec);
       if (this.strumTimes.length > 12) this.strumTimes.shift();
+      this.estimateBpm(true);
       this.strumWindowOpen = true;
       this._windowBestTpl = null;
       this._windowBestScore = -1;

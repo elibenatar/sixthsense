@@ -14,6 +14,9 @@ export class WebEnergyTracker {
     this.lastTime = null;
     this.candidate = null;
     this.candidateSince = 0;
+    this._minPlayingRms = null;
+    this._maxPlayingRms = null;
+    this._activeSec = 0;
   }
 
   reset() {
@@ -22,6 +25,24 @@ export class WebEnergyTracker {
     this.lastTime = null;
     this.candidate = null;
     this.candidateSince = 0;
+    this._minPlayingRms = null;
+    this._maxPlayingRms = null;
+    this._activeSec = 0;
+  }
+
+  _effectiveThresholds() {
+    if (
+      this._activeSec >= 1.2 &&
+      this._minPlayingRms !== null &&
+      this._maxPlayingRms !== null &&
+      this._maxPlayingRms >= this._minPlayingRms * 1.6
+    ) {
+      const span = this._maxPlayingRms - this._minPlayingRms;
+      const effVerse = Math.max(0.005, this._minPlayingRms + span * 0.3);
+      const effChorus = Math.max(effVerse * 1.45, this._minPlayingRms + span * 0.68);
+      return [effVerse, effChorus];
+    }
+    return [this.verseMax, this.chorusMin];
   }
 
   update(rms, nowSec) {
@@ -29,20 +50,39 @@ export class WebEnergyTracker {
     this.lastTime = nowSec;
     if (rms <= 0.003) return this.tier;
 
+    this._activeSec += dt;
+
     const tau = rms > this.smoothedRms ? 0.35 : 0.9;
     const alpha = 1 - Math.exp(-dt / tau);
     this.smoothedRms = this.smoothedRms === 0 ? rms : (1 - alpha) * this.smoothedRms + alpha * rms;
 
+    // Auto-adapt Verse/Chorus thresholds to the player's actual mic loudness range.
+    if (this._minPlayingRms === null || this.smoothedRms < this._minPlayingRms) {
+      this._minPlayingRms = this.smoothedRms;
+    } else {
+      const relaxMin = 1 - Math.exp(-dt / 18);
+      this._minPlayingRms += (this.smoothedRms - this._minPlayingRms) * relaxMin;
+    }
+
+    if (this._maxPlayingRms === null || this.smoothedRms > this._maxPlayingRms) {
+      this._maxPlayingRms = this.smoothedRms;
+    } else {
+      const relaxMax = 1 - Math.exp(-dt / 18);
+      this._maxPlayingRms += (this.smoothedRms - this._maxPlayingRms) * relaxMax;
+    }
+
+    const [effVerse, effChorus] = this._effectiveThresholds();
+
     let target = this.tier;
     if (this.tier === "verse") {
-      if (this.smoothedRms >= this.chorusMin) target = "chorus";
-      else if (this.smoothedRms >= this.verseMax * 1.25) target = "build";
+      if (this.smoothedRms >= effChorus) target = "chorus";
+      else if (this.smoothedRms >= effVerse * 1.25) target = "build";
     } else if (this.tier === "chorus") {
-      if (this.smoothedRms <= this.verseMax) target = "verse";
-      else if (this.smoothedRms <= this.chorusMin * 0.85) target = "build";
+      if (this.smoothedRms <= effVerse) target = "verse";
+      else if (this.smoothedRms <= effChorus * 0.85) target = "build";
     } else {
-      if (this.smoothedRms >= this.chorusMin) target = "chorus";
-      else if (this.smoothedRms <= this.verseMax) target = "verse";
+      if (this.smoothedRms >= effChorus) target = "chorus";
+      else if (this.smoothedRms <= effVerse) target = "verse";
     }
 
     if (target === this.tier) {
