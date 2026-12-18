@@ -1,6 +1,69 @@
 import { NOTE_NAMES } from "./analyzer.js";
 
 const SUSTAIN_STYLES = new Set(["sustained", "ballad", "arpeggio", "alberti", "coldplay_pulse"]);
+const ENERGY_TIERS = ["verse", "build", "chorus"];
+
+export class WebEnergyTracker {
+  constructor(verseMax = 0.032, chorusMin = 0.075) {
+    this.verseMax = verseMax;
+    this.chorusMin = chorusMin;
+    this.holdUpSec = 0.55;
+    this.holdDownSec = 1.25;
+    this.tier = "build";
+    this.smoothedRms = 0;
+    this.lastTime = null;
+    this.candidate = null;
+    this.candidateSince = 0;
+  }
+
+  reset() {
+    this.tier = "build";
+    this.smoothedRms = 0;
+    this.lastTime = null;
+    this.candidate = null;
+    this.candidateSince = 0;
+  }
+
+  update(rms, nowSec) {
+    const dt = this.lastTime === null ? 0.03 : Math.max(0.005, Math.min(0.2, nowSec - this.lastTime));
+    this.lastTime = nowSec;
+    if (rms <= 0.003) return this.tier;
+
+    const tau = rms > this.smoothedRms ? 0.35 : 0.9;
+    const alpha = 1 - Math.exp(-dt / tau);
+    this.smoothedRms = this.smoothedRms === 0 ? rms : (1 - alpha) * this.smoothedRms + alpha * rms;
+
+    let target = this.tier;
+    if (this.tier === "verse") {
+      if (this.smoothedRms >= this.chorusMin) target = "chorus";
+      else if (this.smoothedRms >= this.verseMax * 1.25) target = "build";
+    } else if (this.tier === "chorus") {
+      if (this.smoothedRms <= this.verseMax) target = "verse";
+      else if (this.smoothedRms <= this.chorusMin * 0.85) target = "build";
+    } else {
+      if (this.smoothedRms >= this.chorusMin) target = "chorus";
+      else if (this.smoothedRms <= this.verseMax) target = "verse";
+    }
+
+    if (target === this.tier) {
+      this.candidate = null;
+      return this.tier;
+    }
+    if (target !== this.candidate) {
+      this.candidate = target;
+      this.candidateSince = nowSec;
+      return this.tier;
+    }
+
+    const rampUp = ENERGY_TIERS.indexOf(target) > ENERGY_TIERS.indexOf(this.tier);
+    const reqHold = rampUp ? this.holdUpSec : this.holdDownSec;
+    if (nowSec - this.candidateSince >= reqHold) {
+      this.tier = target;
+      this.candidate = null;
+    }
+    return this.tier;
+  }
+}
 
 export function midiToNoteName(midi) {
   const octave = Math.floor(midi / 12) - 1;
@@ -444,11 +507,22 @@ export class WebOutput {
 }
 
 export class WebAccompanist {
-  constructor(style = "ballad", voiceLeading = true, humanize = true, sustainPedal = true) {
+  constructor(
+    style = "ballad",
+    voiceLeading = true,
+    humanize = true,
+    sustainPedal = true,
+    dynamicEnergy = false,
+    baseVoice = "0"
+  ) {
     this.style = style;
     this.voiceLeading = voiceLeading;
     this.humanize = humanize;
     this.sustainPedal = sustainPedal;
+    this.dynamicEnergy = dynamicEnergy;
+    this.baseVoice = baseVoice;
+    this.energy = new WebEnergyTracker();
+    this._appliedEnergyVoice = null;
     this.defaultBpm = 90;
     this.silenceTimeout = 1.4;
     this.lookaheadSec = 0.055;
@@ -493,6 +567,20 @@ export class WebAccompanist {
     return this.humanize ? Math.random() * 0.006 : 0;
   }
 
+  get effectiveStyle() {
+    if (!this.dynamicEnergy) return this.style;
+    if (this.energy.tier === "verse") return "sustained";
+    if (this.energy.tier === "chorus") return "coldplay_pulse";
+    return this.style;
+  }
+
+  _velScale() {
+    if (!this.dynamicEnergy) return 1.0;
+    if (this.energy.tier === "verse") return 0.78;
+    if (this.energy.tier === "chorus") return 1.18;
+    return 1.0;
+  }
+
   reset(output = null) {
     if (output) output.allNotesOff();
     this.currentChord = null;
@@ -502,13 +590,16 @@ export class WebAccompanist {
     this.currentVoicing = null;
     this.nextStepTime = 0;
     this.stepIndex = 0;
+    this.energy.reset();
+    this._appliedEnergyVoice = null;
   }
 
   subdivisionSec(beatSec) {
-    if (["arpeggio", "reggae_skank", "alberti", "coldplay_pulse"].includes(this.style)) {
+    const eff = this.effectiveStyle;
+    if (["arpeggio", "reggae_skank", "alberti", "coldplay_pulse"].includes(eff)) {
       return beatSec / 2;
     }
-    if (this.style === "blues_shuffle") {
+    if (eff === "blues_shuffle") {
       return beatSec * (this.stepIndex % 2 === 0 ? 0.6 : 0.4);
     }
     return beatSec;
@@ -523,21 +614,34 @@ export class WebAccompanist {
     }
 
     this.lastSoundTime = nowSec;
+    const prevTier = this.energy.tier;
+    if (this.dynamicEnergy) this.energy.update(detection.rms, nowSec);
+    const tierChanged = this.dynamicEnergy && this.energy.tier !== prevTier;
+
     this.currentBpm = detection.bpm || this.defaultBpm;
     const beatSec = 60 / this.currentBpm;
 
-    if (detection.chordName !== this.currentChord) {
-      this.currentChord = detection.chordName;
-      this.currentRoot = detection.root;
-      this.currentQuality = detection.quality;
-      const { bass, chord } = buildVoicing(
-        detection.root,
-        detection.quality,
-        this.currentVoicing,
-        this.voiceLeading
-      );
-      this.currentBass = bass;
-      this.currentVoicing = chord;
+    if (detection.chordName !== this.currentChord || tierChanged) {
+      if (detection.chordName !== this.currentChord) {
+        this.currentChord = detection.chordName;
+        this.currentRoot = detection.root;
+        this.currentQuality = detection.quality;
+        const { bass, chord } = buildVoicing(
+          detection.root,
+          detection.quality,
+          this.currentVoicing,
+          this.voiceLeading
+        );
+        this.currentBass = bass;
+        this.currentVoicing = chord;
+      }
+      if (this.dynamicEnergy && this.baseVoice !== "keep") {
+        const targetVoice = this.energy.tier === "verse" ? "48" : this.baseVoice;
+        if (targetVoice !== this._appliedEnergyVoice) {
+          output.setVoice(targetVoice);
+          this._appliedEnergyVoice = targetVoice;
+        }
+      }
       this.stepIndex = 0;
       this.triggerStep(output, true, 0, beatSec);
       this.nextStepTime = nowSec + this.subdivisionSec(beatSec);
@@ -548,7 +652,7 @@ export class WebAccompanist {
 
     if (detection.strumDetected) {
       this.lastGuitarActivityTime = nowSec;
-      if (this.style === "ballad") {
+      if (this.effectiveStyle === "ballad") {
         this.stepIndex += 1;
         this.triggerStep(output, false, 0, beatSec);
         this.nextStepTime = nowSec + this.subdivisionSec(beatSec);
@@ -560,7 +664,7 @@ export class WebAccompanist {
   }
 
   scheduleTick(output, nowSec) {
-    if (!this.currentChord || this.style === "sustained") return;
+    if (!this.currentChord || this.effectiveStyle === "sustained") return;
     const beatSec = 60 / (this.currentBpm || this.defaultBpm);
 
     if (this.nextStepTime < nowSec - 0.25) {
@@ -589,9 +693,17 @@ export class WebAccompanist {
       this.currentVoicing = chord;
     }
     const bass = this.currentBass;
-    const chord = this.currentVoicing;
+    const chord = [...this.currentVoicing];
+    const eff = this.effectiveStyle;
+    const scale = this._velScale();
+    const sv = (v) => Math.max(20, Math.min(124, Math.round(v * scale)));
 
-    const useSustain = this.sustainPedal && SUSTAIN_STYLES.has(this.style);
+    if (this.dynamicEnergy && this.energy.tier === "chorus" && chord.length > 0) {
+      const topOct = chord[0] + 12;
+      if (topOct <= 84 && !chord.includes(topOct)) chord.push(topOct);
+    }
+
+    const useSustain = this.sustainPedal && SUSTAIN_STYLES.has(eff);
     if (!useSustain) {
       if (output.sustainDown) output.setSustain(false, offsetSec);
     } else if (isNewChord) {
@@ -601,105 +713,105 @@ export class WebAccompanist {
     const jitter = isNewChord ? 0 : this._microJitterSec();
     const t0 = offsetSec + jitter;
 
-    if (this.style === "sustained") {
+    if (eff === "sustained") {
       if (isNewChord) {
         output.releaseActiveNotes(t0);
         const all = [bass, ...chord];
-        const vels = [this._humanVel(75), ...this._chordVelocities(chord, 70)];
-        output.playNotes(all, 70, t0, vels, this._chordRollSec());
+        const vels = [this._humanVel(sv(75)), ...this._chordVelocities(chord, sv(70))];
+        output.playNotes(all, sv(70), t0, vels, this._chordRollSec());
         if (useSustain) output.setSustain(true, t0 + 0.025);
       }
       return;
     }
 
-    if (this.style === "ballad") {
+    if (eff === "ballad") {
       output.releaseActiveNotes(t0);
       if (this.stepIndex % 4 === 0) {
         const all = [bass, ...chord];
-        const vels = [this._humanVel(82), ...this._chordVelocities(chord, 72)];
-        output.playNotes(all, 72, t0, vels, this._chordRollSec());
+        const vels = [this._humanVel(sv(82)), ...this._chordVelocities(chord, sv(72))];
+        output.playNotes(all, sv(72), t0, vels, this._chordRollSec());
       } else {
-        const vels = this._chordVelocities(chord, 58);
-        output.playNotes(chord, 58, t0, vels, this._chordRollSec());
+        const vels = this._chordVelocities(chord, sv(58));
+        output.playNotes(chord, sv(58), t0, vels, this._chordRollSec());
       }
       if (useSustain) output.setSustain(true, t0 + 0.025);
       return;
     }
 
-    if (this.style === "arpeggio") {
+    if (eff === "arpeggio") {
       const pattern = [bass, ...chord, chord[0] + 12];
       const idx = this.stepIndex % pattern.length;
       const note = pattern[idx];
       output.releaseActiveNotes(t0);
-      output.noteOn(note, this._humanVel(idx === 0 ? 80 : 72), t0);
+      output.noteOn(note, this._humanVel(sv(idx === 0 ? 80 : 72)), t0);
       if (useSustain) output.setSustain(true, t0 + 0.02);
       return;
     }
 
-    if (this.style === "bass") {
+    if (eff === "bass") {
       const fifth = bass + 7;
       const isRoot = this.stepIndex % 2 === 0;
       output.releaseActiveNotes(t0);
-      output.noteOn(isRoot ? bass : fifth, this._humanVel(isRoot ? 85 : 77), t0);
+      output.noteOn(isRoot ? bass : fifth, this._humanVel(sv(isRoot ? 85 : 77)), t0);
       return;
     }
 
-    if (this.style === "reggae_skank") {
+    if (eff === "reggae_skank") {
       output.releaseActiveNotes(t0);
       if (this.stepIndex % 2 === 1) {
         const dur = Math.min(0.14, beatSec * 0.22);
-        const vels = this._chordVelocities(chord, 82);
+        const vels = this._chordVelocities(chord, sv(82));
         const roll = this._chordRollSec(true);
-        output.playNotes(chord, 82, t0, vels, roll);
+        output.playNotes(chord, sv(82), t0, vels, roll);
         for (const n of chord) output.noteOff(n, t0 + dur);
       } else if (this.stepIndex % 4 === 0) {
         const dur = Math.min(0.2, beatSec * 0.35);
-        output.noteOn(bass, this._humanVel(78), t0);
+        output.noteOn(bass, this._humanVel(sv(78)), t0);
         output.noteOff(bass, t0 + dur);
       }
       return;
     }
 
-    if (this.style === "blues_shuffle") {
+    if (eff === "blues_shuffle") {
       output.releaseActiveNotes(t0);
       const step = this.stepIndex % 4;
       if (step === 0 || step === 1) {
-        output.playNotes([bass, bass + 7], this._humanVel(step === 0 ? 82 : 68), t0);
+        output.playNotes([bass, bass + 7], this._humanVel(sv(step === 0 ? 82 : 68)), t0);
       } else {
-        output.playNotes([bass, bass + 9], this._humanVel(step === 2 ? 80 : 68), t0);
+        output.playNotes([bass, bass + 9], this._humanVel(sv(step === 2 ? 80 : 68)), t0);
       }
       if (step === 0 || step === 3) {
         const rh = chord.slice(0, 3);
-        const vels = this._chordVelocities(rh, step === 0 ? 66 : 58);
-        output.playNotes(rh, 62, t0, vels, this._chordRollSec(true));
+        const vels = this._chordVelocities(rh, sv(step === 0 ? 66 : 58));
+        output.playNotes(rh, sv(62), t0, vels, this._chordRollSec(true));
       }
       return;
     }
 
-    if (this.style === "alberti") {
+    if (eff === "alberti") {
       const c0 = chord[0];
       const c1 = chord[1] ?? c0 + 4;
       const c2 = chord[2] ?? c0 + 7;
       const pattern = [c0, c2, c1, c2];
       output.releaseActiveNotes(t0);
-      if (this.stepIndex % 4 === 0) output.noteOn(bass, this._humanVel(76), t0);
-      output.noteOn(pattern[this.stepIndex % 4], this._humanVel(70), t0);
+      if (this.stepIndex % 4 === 0) output.noteOn(bass, this._humanVel(sv(76)), t0);
+      output.noteOn(pattern[this.stepIndex % 4], this._humanVel(sv(70)), t0);
       if (useSustain) output.setSustain(true, t0 + 0.02);
       return;
     }
 
-    if (this.style === "coldplay_pulse") {
+    if (eff === "coldplay_pulse") {
       output.releaseActiveNotes(t0);
       const step = this.stepIndex % 8;
       const baseVel = step === 0 || step === 4 ? 84 : step % 2 === 0 ? 68 : 60;
       const roll = this._chordRollSec(true);
       if (step === 0 || step === 4) {
         const all = [bass, ...chord];
-        const vels = [this._humanVel(82), ...this._chordVelocities(chord, baseVel)];
-        output.playNotes(all, baseVel, t0, vels, roll);
+        const vels = [this._humanVel(sv(82)), ...this._chordVelocities(chord, sv(baseVel))];
+        output.playNotes(all, sv(baseVel), t0, vels, roll);
       } else {
-        const vels = this._chordVelocities(chord, baseVel);
-        output.playNotes(chord, baseVel, t0, vels, roll);
+        const vels = this._chordVelocities(chord, sv(baseVel));
+        output.playNotes(chord, sv(baseVel), t0, vels, roll);
       }
       if (useSustain) output.setSustain(true, t0 + 0.02);
     }

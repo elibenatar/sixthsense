@@ -51,6 +51,7 @@ flowchart LR
 * **Raw Low-Latency Audio Pipeline:** Disables browser voice filtering (`echoCancellation`, `noiseSuppression`, `autoGainControl`) and runs a `4096`-sample FFT with dB noise-floor rejection, parabolic peak picking, bass-root weighting, and frame-rate-independent smoothing (smooth on both 60 Hz laptops and 120 Hz phones).
 * **Smooth Voice Leading:** Automatically picks the closest chord inversion around Middle C–E5 for natural piano transitions (toggleable on/off).
 * **Live Visual Studio:** Real-time detected chord/note readout, confidence bar, strum indicator, BPM estimate, 12-note pitch spectrum (`C`–`B`), and interactive piano keyboard (`G2 – G5`).
+* **Dynamic Energy Following (Verse ↔ Chorus):** Optional loudness-envelope tracker with hysteresis—soft playing drops into gentle sustained strings (`VERSE`), medium strumming plays your chosen groove (`BUILD`), and digging in loud automatically ramps up to `coldplay_pulse` + right-hand octave doubling + higher velocity (`CHORUS`).
 * **Open-Speaker Feedback Guard:** Optional piano-attack blanking (`160 ms`), `-45%` self-note attenuation, and auto-release for jamming with open speakers + a room mic.
 
 ---

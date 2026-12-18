@@ -302,11 +302,49 @@ h1 {
   opacity: 0;
 }
 
+.bpm-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin-bottom: 8px;
+}
+
 .bpm-value {
   font-size: 2rem;
   font-weight: 700;
   color: #d2a8ff;
-  margin-bottom: 8px;
+}
+
+.energy-badge {
+  padding: 4px 10px;
+  border-radius: 999px;
+  font-size: 0.78rem;
+  font-weight: 800;
+  letter-spacing: 0.06em;
+  border: 1px solid var(--border);
+}
+
+.energy-badge.hidden {
+  display: none;
+}
+
+.energy-badge.verse {
+  background: rgba(57, 208, 216, 0.16);
+  color: var(--cyan);
+  border-color: var(--cyan);
+}
+
+.energy-badge.build {
+  background: rgba(63, 185, 80, 0.16);
+  color: var(--green);
+  border-color: var(--green);
+}
+
+.energy-badge.chorus {
+  background: rgba(210, 168, 255, 0.22);
+  color: #e2b8ff;
+  border-color: #d2a8ff;
 }
 
 .meter-label {

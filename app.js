@@ -24,6 +24,8 @@ const humanizeToggle = document.getElementById("humanizeToggle");
 const humanizeLabel = document.getElementById("humanizeLabel");
 const sustainToggle = document.getElementById("sustainToggle");
 const sustainLabel = document.getElementById("sustainLabel");
+const dynamicEnergyToggle = document.getElementById("dynamicEnergyToggle");
+const dynamicEnergyLabel = document.getElementById("dynamicEnergyLabel");
 const feedbackGuardToggle = document.getElementById("feedbackGuardToggle");
 const feedbackGuardLabel = document.getElementById("feedbackGuardLabel");
 const sessionBar = document.getElementById("sessionBar");
@@ -35,6 +37,7 @@ const strumBadge = document.getElementById("strumBadge");
 const confText = document.getElementById("confText");
 const confBar = document.getElementById("confBar");
 const bpmDisplay = document.getElementById("bpmDisplay");
+const energyBadge = document.getElementById("energyBadge");
 const levelBar = document.getElementById("levelBar");
 const notesDisplay = document.getElementById("notesDisplay");
 const statusText = document.getElementById("statusText");
@@ -90,13 +93,17 @@ let accompanist = new WebAccompanist(
   styleSelect.value,
   voiceLeadingToggle.checked,
   humanizeToggle.checked,
-  sustainToggle.checked
+  sustainToggle.checked,
+  dynamicEnergyToggle.checked,
+  voiceSelect.value
 );
 let band = new WebOneManBand(
   styleSelect.value,
   voiceLeadingToggle.checked,
   humanizeToggle.checked,
-  sustainToggle.checked
+  sustainToggle.checked,
+  dynamicEnergyToggle.checked,
+  voiceSelect.value
 );
 let trader = new WebRiffTrader("trade_mirror");
 let looper = new WebChordLooper(4, 4);
@@ -113,6 +120,7 @@ let prevLevelPct = -1;
 let prevStrum = false;
 let prevNotesStr = "(silent)";
 let prevSessionStr = "";
+let prevEnergyTier = "";
 const prevActiveKeys = new Set();
 
 function syncSessionBarVisibility() {
@@ -253,14 +261,18 @@ async function start() {
     styleSelect.value,
     voiceLeadingToggle.checked,
     humanizeToggle.checked,
-    sustainToggle.checked
+    sustainToggle.checked,
+    dynamicEnergyToggle.checked,
+    voiceSelect.value
   );
   accompanist.feedbackGuard = feedbackGuardToggle.checked;
   band = new WebOneManBand(
     styleSelect.value,
     voiceLeadingToggle.checked,
     humanizeToggle.checked,
-    sustainToggle.checked
+    sustainToggle.checked,
+    dynamicEnergyToggle.checked,
+    voiceSelect.value
   );
   band.feedbackGuard = feedbackGuardToggle.checked;
   trader = new WebRiffTrader(TRADE_MODES.has(trackingModeSelect.value) ? trackingModeSelect.value : "trade_mirror");
@@ -392,6 +404,18 @@ async function start() {
       prevBpmStr = bpmStr;
     }
 
+    if (dynamicEnergyToggle.checked) {
+      const tier = mode === "one_man_band" ? band.energy.tier : accompanist.energy.tier;
+      if (tier !== prevEnergyTier) {
+        energyBadge.textContent = tier.toUpperCase();
+        energyBadge.className = `energy-badge ${tier}`;
+        prevEnergyTier = tier;
+      }
+    } else if (prevEnergyTier !== "off") {
+      energyBadge.className = "energy-badge hidden";
+      prevEnergyTier = "off";
+    }
+
     const levelPct = Math.min(100, Math.round((det.rms / 0.12) * 100));
     if (levelPct !== prevLevelPct) {
       levelBar.style.width = `${levelPct}%`;
@@ -468,6 +492,8 @@ styleSelect.addEventListener("change", () => {
   band.style = styleSelect.value;
 });
 voiceSelect.addEventListener("change", () => {
+  accompanist.baseVoice = voiceSelect.value;
+  band.baseVoice = voiceSelect.value;
   output.setVoice(voiceSelect.value);
 });
 function formatGateLabel(val) {
@@ -516,6 +542,17 @@ sustainToggle.addEventListener("change", () => {
   accompanist.sustainPedal = on;
   band.sustainPedal = on;
   if (!on) output.setSustain(false, 0);
+});
+dynamicEnergyToggle.addEventListener("change", () => {
+  const on = dynamicEnergyToggle.checked;
+  dynamicEnergyLabel.textContent = on ? "On (Soft Verse -> Loud Chorus)" : "Off (fixed style)";
+  accompanist.dynamicEnergy = on;
+  band.dynamicEnergy = on;
+  prevEnergyTier = "";
+  if (!on) {
+    energyBadge.className = "energy-badge hidden";
+    output.setVoice(voiceSelect.value);
+  }
 });
 feedbackGuardToggle.addEventListener("change", () => {
   const on = feedbackGuardToggle.checked;

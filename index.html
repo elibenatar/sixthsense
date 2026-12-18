@@ -167,6 +167,14 @@
           </label>
 
           <label class="field toggle-field">
+            <span>Dynamic Energy (Verse ↔ Chorus)</span>
+            <span class="toggle-row">
+              <input id="dynamicEnergyToggle" type="checkbox" />
+              <span id="dynamicEnergyLabel">Off (fixed style)</span>
+            </span>
+          </label>
+
+          <label class="field toggle-field">
             <span>Open-Speaker Feedback Guard</span>
             <span class="toggle-row">
               <input id="feedbackGuardToggle" type="checkbox" checked />
@@ -203,7 +211,10 @@
 
       <div class="card tempo-card">
         <div class="card-label">Tempo &amp; Input</div>
-        <div id="bpmDisplay" class="bpm-value">--- BPM</div>
+        <div class="bpm-row">
+          <div id="bpmDisplay" class="bpm-value">--- BPM</div>
+          <span id="energyBadge" class="energy-badge hidden">BUILD</span>
+        </div>
         <div class="meter-label">Input Level</div>
         <div class="meter-track"><div id="levelBar" class="meter-fill green"></div></div>
         <div class="notes-line">Piano Notes: <span id="notesDisplay">(silent)</span></div>
