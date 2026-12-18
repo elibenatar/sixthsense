@@ -129,11 +129,11 @@ def render_dashboard(
     )
     controls.add_row(
         _control_cell("K", "Lock Loop", "Ready" if mode == "teach_loop" else "(Teach & Solo)", "yellow" if mode == "teach_loop" else "dim"),
-        _control_cell("R", "Reset", "All Notes Off", "dim"),
+        _control_cell("T", "Teleprompter", "Open Song-Sheet", "bold bright_cyan"),
     )
     controls.add_row(
+        _control_cell("R", "Reset", "All Notes Off", "dim"),
         _control_cell("Q", "Quit", "Exit cleanly", "dim"),
-        Text(""),
     )
 
     outer = Table.grid(expand=True)
@@ -159,6 +159,13 @@ def render_teleprompter(
     voice: str,
     use_band: bool = False,
     channel: int = 1,
+    gate: float = 0.004,
+    feedback_guard: bool = False,
+    voice_leading: bool = True,
+    humanize: bool = True,
+    sustain_pedal: bool = True,
+    dynamic_energy: bool = False,
+    energy_tier: str = "build",
     status_text: str = "",
 ) -> Panel:
     """Dedicated Music-Stand Teleprompter UI for Song-Sheet Sync mode."""
@@ -219,33 +226,60 @@ def render_teleprompter(
     if status_text:
         info.add_row(Text(f"Status   : {status_text}", style="bold yellow"))
     info.add_row(Text(f"Notes    : {notes_str}", style="bold green"))
-    info.add_row(
-        Text(
-            f"Setup    : {'One Man Band' if use_band else 'Solo Piano'} | style={style} | voice={voice} | "
-            f"{midi_name} (Ch {channel}) | {audio_name}",
-            style="dim",
-        )
-    )
+    info.add_row(Text(f"Audio In : {audio_name}", style="dim"))
     info.add_row(Text(""))
+    info.add_row(Text("Teleprompter Controls (press key to toggle / cycle)", style="bold white"))
+
+    short_midi = midi_name if len(midi_name) <= 18 else midi_name[:17] + "…"
+    short_title = teleprompter.title if len(teleprompter.title) <= 22 else teleprompter.title[:21] + "…"
+    energy_val = energy_tier.upper() if dynamic_energy else "OFF"
+    energy_style = (
+        "bold magenta" if (dynamic_energy and energy_tier == "chorus")
+        else ("cyan" if (dynamic_energy and energy_tier == "verse") else ("green" if dynamic_energy else "dim"))
+    )
 
     keys = Table.grid(expand=True, padding=(0, 2))
     keys.add_column(ratio=1)
     keys.add_column(ratio=1)
+    keys.add_row(
+        _control_cell("A", "Song Preset", short_title, "bold bright_cyan"),
+        _control_cell("W", "Custom Chart", "Type / paste chords", "cyan"),
+    )
     keys.add_row(
         _control_cell("N", "Next Bar", "Step forward", "cyan"),
         _control_cell("B", "Prev Bar", "Step back", "cyan"),
     )
     keys.add_row(
         _control_cell("O", "Ensemble", "One Man Band" if use_band else "Solo Piano", "bold bright_white"),
-        _control_cell("S", "Style", style, "white"),
+        _control_cell("X", "Loop Song", "ON" if teleprompter.loop_song else "OFF", "green" if teleprompter.loop_song else "dim"),
+    )
+    keys.add_row(
+        _control_cell("S", "Style", style, "bold bright_white"),
+        _control_cell("P", "MIDI Port", short_midi, "white"),
     )
     keys.add_row(
         _control_cell("V", "Voice", voice, "white"),
         _control_cell("C", "Channel", f"Ch {channel}", "white"),
     )
     keys.add_row(
+        _control_cell("G", "Mic Gate", f"{gate:.3f}", "white"),
+        _control_cell("L", "Voice Lead", "ON" if voice_leading else "OFF", "green" if voice_leading else "dim"),
+    )
+    keys.add_row(
+        _control_cell("H", "Humanize", "ON" if humanize else "OFF", "green" if humanize else "dim"),
+        _control_cell("U", "Sustain CC64", "ON" if sustain_pedal else "OFF", "green" if sustain_pedal else "dim"),
+    )
+    keys.add_row(
+        _control_cell("E", "Dyn Energy", energy_val, energy_style),
+        _control_cell("F", "Feedback", "ON" if feedback_guard else "OFF", "yellow" if feedback_guard else "dim"),
+    )
+    keys.add_row(
+        _control_cell("T", "Free Jam", "Exit Teleprompter", "bold bright_white"),
         _control_cell("R", "Restart", "Back to Bar 1", "dim"),
+    )
+    keys.add_row(
         _control_cell("Q", "Quit", "Exit cleanly", "dim"),
+        Text(""),
     )
 
     outer = Table.grid(expand=True)

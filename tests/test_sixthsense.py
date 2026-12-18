@@ -446,6 +446,95 @@ class TestSixthSense(unittest.TestCase):
         tp.restart(now=2.2)
         self.assertEqual(tp.index, -1)
 
+    def test_in_ui_teleprompter_toggle_and_hotkeys(self) -> None:
+        from src.dashboard import render_dashboard, render_teleprompter
+        from src.main import LiveControlState
+
+        midi = MidiOutput(dry_run=True)
+        analyzer = AudioAnalyzer(sample_rate=44100, tracking_mode="strum_lock")
+        acc = Accompanist(style="ballad")
+        band = OneManBand(style="ballad")
+        trader = RiffTrader()
+        looper = ChordLooper()
+
+        ctrl = LiveControlState(
+            mode="strum_lock",
+            style="ballad",
+            voice="piano",
+            channel=0,
+            gate=0.004,
+            feedback_guard=False,
+            voice_leading=True,
+            include_sevenths=False,
+            midi=midi,
+            analyzer=analyzer,
+            accompanist=acc,
+            band=band,
+            trader=trader,
+            looper=looper,
+        )
+        self.assertEqual(ctrl.view, "jam")
+        self.assertEqual(analyzer.tracking_mode, "strum_lock")
+
+        # Press [T] to enter Teleprompter without any CLI flags!
+        ctrl.handle_key("t", now=1.0)
+        self.assertEqual(ctrl.view, "teleprompter")
+        self.assertEqual(analyzer.tracking_mode, "continuous")
+        self.assertEqual(ctrl.preset_key, "let_it_be")
+
+        # Press [A] to cycle starter songs -> Knockin' on Heaven's Door
+        ctrl.handle_key("a", now=1.2)
+        self.assertEqual(ctrl.preset_key, "knockin")
+        self.assertIn("Knockin'", ctrl.teleprompter.title)
+
+        # Press [O] Ensemble, [X] Loop Song, [N] Next, [B] Prev, [S] Style, [E] Dyn Energy
+        ctrl.handle_key("o", now=1.3)
+        self.assertTrue(ctrl.tp_use_band)
+        ctrl.handle_key("x", now=1.4)
+        self.assertFalse(ctrl.teleprompter.loop_song)
+        ctrl.handle_key("n", now=1.5)
+        self.assertEqual(ctrl.teleprompter.index, 0)
+        ctrl.handle_key("n", now=1.6)
+        self.assertEqual(ctrl.teleprompter.index, 1)
+        ctrl.handle_key("b", now=1.7)
+        self.assertEqual(ctrl.teleprompter.index, 0)
+        ctrl.handle_key("e", now=1.8)
+        self.assertTrue(ctrl.dynamic_energy)
+
+        # Press [W] triggers inline custom chart prompt, and load_custom_chart parses it cleanly
+        ctrl.handle_key("w", now=1.9)
+        self.assertTrue(ctrl.prompt_custom_chart)
+        self.assertTrue(ctrl.load_custom_chart("Em C G D", now=2.0))
+        self.assertEqual([s.label for s in ctrl.teleprompter.slots], ["Em", "C", "G", "D"])
+
+        # Both Rich UI panels render cleanly with all controls
+        dummy = ChordDetection("Em", 4, "min", 0.9, 0.05, False, 84.0)
+        p_tp = render_teleprompter(
+            ctrl.teleprompter,
+            dummy,
+            set(),
+            "Mic",
+            "Dry Run",
+            ctrl.style,
+            ctrl.voice,
+            use_band=ctrl.tp_use_band,
+            channel=ctrl.channel + 1,
+            gate=ctrl.gate,
+            feedback_guard=ctrl.feedback_guard,
+            voice_leading=ctrl.voice_leading,
+            humanize=ctrl.humanize,
+            sustain_pedal=ctrl.sustain_pedal,
+            dynamic_energy=ctrl.dynamic_energy,
+        )
+        p_jam = render_dashboard(dummy, set(), "Mic", "Dry Run", ctrl.style, ctrl.voice)
+        self.assertIsNotNone(p_tp)
+        self.assertIsNotNone(p_jam)
+
+        # Press [T] again to return cleanly to Free Jam and restore tracking_mode
+        ctrl.handle_key("t", now=2.5)
+        self.assertEqual(ctrl.view, "jam")
+        self.assertEqual(analyzer.tracking_mode, "strum_lock")
+
 
 if __name__ == "__main__":
     unittest.main()

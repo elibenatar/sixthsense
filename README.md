@@ -46,7 +46,7 @@ Translates detected chords into **voice-led**, **humanized** piano inversions (w
 | `coldplay_pulse` | Driving eighth-note chord pulses with dynamic accents on beats 1 and 3. |
 
 **Interactive Jam Modes (`--mode` & Song-Sheet Teleprompter):**
-* **Song-Sheet Teleprompter (`--preset`, `--song`, `--song-file`):** Launches a dedicated music-stand dashboard (`PREVIOUS | CURRENT CHORD | NEXT UP ->`) loaded with a chord chart. SixthSense listens to your guitar **only** to decide whether you are still on the current bar or have moved to the next chord—so it advances bar-by-bar at your exact speed and **never plays a wrong chord**, with full Solo Piano or One Man Band accompaniment.
+* **Song-Sheet Teleprompter (`[T]` in UI, or `--preset` / `--song` / `--song-file`):** Press **`[T]`** anytime from the main dashboard (no CLI flags required!) to open the dedicated music-stand view (`PREVIOUS | CURRENT CHORD | NEXT UP ->`). Cycle built-in starter songs with **`[A]`**, type/paste a custom chord chart live with **`[W]`**, and toggle Solo Piano / One Man Band with **`[O]`**. SixthSense listens to your guitar **only** to decide whether you are still on the current bar or have moved to the next chord—so it advances bar-by-bar at your exact speed and **never plays a wrong chord**.
 * **One Man Band (`one_man_band`):** Drives 3 instruments simultaneously on your keyboard — **Keys/Chords** (Ch 1), **Acoustic Bass** (Ch 2), and **Drums** (Ch 10: kick on 1 & 3, snare on 2 & 4, hi-hat on 8ths, plus reggae one-drop / blues shuffle / rock variations synced to your style!).
 * **Call-and-Response Trade Riffs (`trade_mirror`, `trade_harmony`, `trade_answer`):** Play a short guitar riff and pause (~0.45s)—SixthSense hands off to the piano to echo it back, harmonize it a 3rd above, or answer with a minor-pentatonic phrase.
 * **Teach & Solo Looper (`teach_loop`):** Strum 4 chords to teach the progression + tempo, then solo freely on guitar while the keyboard loops your backing track.
@@ -124,10 +124,10 @@ python -m src.main --wav path\to\guitar.wav --dry-run
 | `--dry-run` | `False` | Run without opening a physical MIDI output port. |
 | `--no-ui` | `False` | Print plain text updates instead of the Rich terminal dashboard. |
 
-### Live Keyboard Shortcuts (While Running)
-Press single keys anytime in the terminal without restarting:
-* **Free Jam:** `[M]` Mode · `[S]` Style · `[V]` Voice · `[C]` MIDI Channel · `[P]` MIDI Port · `[G]` Mic Gate · `[E]` Dynamic Energy · `[F]` Feedback Guard · `[L]` Voice Leading · `[H]` Humanize · `[U]` Sustain CC64 · `[7]` +7ths · `[K]` Lock Loop · `[R]` Reset · `[Q]` Quit
-* **Song-Sheet Teleprompter:** `[N]` Next Chord · `[B]` Previous Chord · `[O]` Toggle Solo Piano / One Man Band · `[S]` Style · `[V]` Voice · `[C]` MIDI Channel · `[R]` Restart Song · `[Q]` Quit
+### Live Keyboard Shortcuts (While Running — Zero CLI Required)
+Press single keys anytime in the terminal (or double-clicked `sixthsense.exe`) without restarting:
+* **Free Jam:** `[T]` Open Teleprompter · `[M]` Mode · `[S]` Style · `[V]` Voice · `[C]` MIDI Channel · `[P]` MIDI Port · `[G]` Mic Gate · `[E]` Dynamic Energy · `[F]` Feedback Guard · `[L]` Voice Leading · `[H]` Humanize · `[U]` Sustain CC64 · `[7]` +7ths · `[K]` Lock Loop · `[R]` Reset · `[Q]` Quit
+* **Song-Sheet Teleprompter:** `[T]` Back to Free Jam · `[A]` Cycle Song Presets · `[W]` Write/Paste Custom Chart · `[N]` Next Bar · `[B]` Prev Bar · `[O]` Solo Piano / One Man Band · `[X]` Loop Song · `[S]` Style · `[V]` Voice · `[P]` MIDI Port · `[C]` Channel · `[G]` Mic Gate · `[E]` Dynamic Energy · `[F]` Feedback Guard · `[L]` Voice Leading · `[H]` Humanize · `[U]` Sustain CC64 · `[R]` Restart Song · `[Q]` Quit
 
 ---
 

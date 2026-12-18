@@ -26,6 +26,7 @@ except ImportError:
 
 ALL_MODES = (*TRACKING_MODES, "one_man_band", *TRADE_MODES, "teach_loop")
 VOICE_KEYS = tuple(VOICES.keys())
+PRESET_KEYS = tuple(PRESET_SONGS.keys())
 GATE_PRESETS = (0.002, 0.004, 0.008, 0.014, 0.020)
 
 
@@ -51,11 +52,16 @@ class LiveControlState:
         humanize: bool = True,
         sustain_pedal: bool = True,
         dynamic_energy: bool = False,
+        view: str = "jam",
+        teleprompter: SongTeleprompter | None = None,
+        preset_key: str = "let_it_be",
+        tp_use_band: bool | None = None,
     ) -> None:
         self.mode_idx = ALL_MODES.index(mode) if mode in ALL_MODES else 0
         self.style_idx = STYLES.index(style) if style in STYLES else 1
         self.voice_idx = VOICE_KEYS.index(voice) if voice in VOICE_KEYS else 1
         self.gate_idx = min(range(len(GATE_PRESETS)), key=lambda i: abs(GATE_PRESETS[i] - gate))
+        self.preset_idx = PRESET_KEYS.index(preset_key) if preset_key in PRESET_KEYS else 0
         self.channel = max(0, min(15, channel))
         self.feedback_guard = feedback_guard
         self.voice_leading = voice_leading
@@ -64,6 +70,19 @@ class LiveControlState:
         self.sustain_pedal = sustain_pedal
         self.dynamic_energy = dynamic_energy
 
+        self.view = "teleprompter" if view == "teleprompter" else "jam"
+        self.tp_use_band = (mode == "one_man_band") if tp_use_band is None else tp_use_band
+        if teleprompter is not None:
+            self.teleprompter = teleprompter
+        else:
+            preset = PRESET_SONGS[PRESET_KEYS[self.preset_idx]]
+            self.teleprompter = SongTeleprompter(
+                slots=parse_chart(preset.chart),
+                title=f"{preset.title} — {preset.artist}",
+                bpm=preset.bpm,
+                loop_song=True,
+            )
+
         self.midi = midi
         self.analyzer = analyzer
         self.accompanist = accompanist
@@ -71,7 +90,9 @@ class LiveControlState:
         self.trader = trader
         self.looper = looper
         self.should_quit = False
+        self.prompt_custom_chart = False
         self.notice = ""
+        self._notice_until: float = 0.0
 
         self._ports: list[str | None] = [None] + list_midi_outputs()
         if midi.dry_run:
@@ -80,6 +101,8 @@ class LiveControlState:
             self._port_idx = self._ports.index(midi.port_name)
         else:
             self._port_idx = 0
+
+        self._sync_analyzer_for_view()
 
     @property
     def mode(self) -> str:
@@ -97,6 +120,80 @@ class LiveControlState:
     def gate(self) -> float:
         return GATE_PRESETS[self.gate_idx]
 
+    @property
+    def preset_key(self) -> str:
+        return PRESET_KEYS[self.preset_idx]
+
+    def _sync_analyzer_for_view(self) -> None:
+        if self.view == "teleprompter":
+            self.analyzer.tracking_mode = "continuous"
+            self.analyzer.include_sevenths = True
+        else:
+            self.analyzer.tracking_mode = self.mode if self.mode in TRACKING_MODES else "strum_lock"
+            self.analyzer.include_sevenths = self.include_sevenths
+
+    def reset_outputs(self) -> None:
+        """Silence all musical generators without losing current settings."""
+        self.accompanist.reset(self.midi)
+        self.band.reset(self.midi)
+        self.trader.reset(self.midi)
+        self.looper.reset(self.accompanist, self.midi)
+        self.midi.all_notes_off()
+
+    def load_preset(self, preset_key: str, now: float | None = None) -> None:
+        """Load one of the built-in starter songs into the Teleprompter."""
+        if preset_key not in PRESET_SONGS:
+            return
+        self.preset_idx = PRESET_KEYS.index(preset_key)
+        preset = PRESET_SONGS[preset_key]
+        slots = parse_chart(preset.chart)
+        loop_flag = self.teleprompter.loop_song
+        self.teleprompter = SongTeleprompter(
+            slots=slots,
+            title=f"{preset.title} — {preset.artist}",
+            bpm=preset.bpm,
+            loop_song=loop_flag,
+        )
+        if preset.style in STYLES:
+            self.style_idx = STYLES.index(preset.style)
+            self.accompanist.style = self.style
+            self.band.style = self.style
+        self.accompanist.default_bpm = preset.bpm
+        self.band.default_bpm = preset.bpm
+        self.reset_outputs()
+        self.teleprompter.restart(time.monotonic() if now is None else now)
+        self.set_notice(f"Song -> {preset.title} ({len(slots)} bars)", now)
+
+    def set_notice(self, text: str, now: float | None = None, duration: float = 2.5) -> None:
+        """Display a transient status notice for a few seconds."""
+        t = time.monotonic() if now is None else now
+        self.notice = text
+        self._notice_until = t + duration
+
+    def active_notice(self, now: float) -> str:
+        """Return current transient notice if still fresh, otherwise empty string."""
+        if self.notice and now <= self._notice_until:
+            return self.notice
+        return ""
+
+    def load_custom_chart(self, chart_text: str, now: float | None = None, title: str = "Custom Chart") -> bool:
+        """Parse and load a user-entered chord chart into the Teleprompter."""
+        slots = parse_chart(chart_text)
+        if not slots:
+            self.set_notice("No valid chords found — keeping current song", now)
+            return False
+        loop_flag = self.teleprompter.loop_song
+        self.teleprompter = SongTeleprompter(
+            slots=slots,
+            title=title,
+            bpm=self.teleprompter.bpm,
+            loop_song=loop_flag,
+        )
+        self.reset_outputs()
+        self.teleprompter.restart(time.monotonic() if now is None else now)
+        self.set_notice(f"Loaded '{title}' ({len(slots)} bars)", now)
+        return True
+
     def handle_key(self, key: str, now: float | None = None) -> None:
         """Apply a single-key toggle/cycle command."""
         k = key.lower()
@@ -106,88 +203,124 @@ class LiveControlState:
             self.should_quit = True
             return
 
-        if k == "m":
+        if k == "t":
+            self.view = "teleprompter" if self.view == "jam" else "jam"
+            self.reset_outputs()
+            self.analyzer.reset()
+            self._sync_analyzer_for_view()
+            if self.view == "teleprompter":
+                self.teleprompter.restart(now)
+                self.set_notice(f"Teleprompter -> {self.teleprompter.title}", now)
+            else:
+                self.set_notice(f"Free Jam -> {self.mode}", now)
+            return
+
+        # Teleprompter-only shortcuts
+        if self.view == "teleprompter":
+            if k == "a":
+                next_key = PRESET_KEYS[(self.preset_idx + 1) % len(PRESET_KEYS)]
+                self.load_preset(next_key, now=now)
+                return
+            if k == "w":
+                self.prompt_custom_chart = True
+                return
+            if k == "n":
+                self.teleprompter.step_next(now)
+                self.set_notice(f"Bar {self.teleprompter.index + 1}/{len(self.teleprompter.slots)}", now)
+                return
+            if k == "b":
+                self.teleprompter.step_prev(now)
+                self.set_notice(f"Bar {self.teleprompter.index + 1}/{len(self.teleprompter.slots)}", now)
+                return
+            if k == "o":
+                self.tp_use_band = not self.tp_use_band
+                self.reset_outputs()
+                self.set_notice(f"Ensemble -> {'One Man Band' if self.tp_use_band else 'Solo Piano'}", now)
+                return
+            if k == "x":
+                self.teleprompter.loop_song = not self.teleprompter.loop_song
+                self.set_notice(f"Loop Song -> {'ON' if self.teleprompter.loop_song else 'OFF'}", now)
+                return
+
+        if k == "m" and self.view == "jam":
             self.mode_idx = (self.mode_idx + 1) % len(ALL_MODES)
-            self.accompanist.reset(self.midi)
-            self.band.reset(self.midi)
-            self.trader.reset(self.midi)
-            self.looper.reset(self.accompanist, self.midi)
-            self.analyzer.tracking_mode = self.mode if self.mode in TRACKING_MODES else "strum_lock"
+            self.reset_outputs()
+            self._sync_analyzer_for_view()
             if self.mode in TRADE_MODES:
                 self.trader.mode = self.mode
-            self.notice = f"Mode -> {self.mode}"
+            self.set_notice(f"Mode -> {self.mode}", now)
         elif k == "s":
             self.style_idx = (self.style_idx + 1) % len(STYLES)
             self.accompanist.style = self.style
             self.band.style = self.style
-            self.notice = f"Style -> {self.style}"
+            self.set_notice(f"Style -> {self.style}", now)
         elif k == "v":
             self.voice_idx = (self.voice_idx + 1) % len(VOICE_KEYS)
             self.accompanist.base_voice = self.voice
             self.band.base_voice = self.voice
             self.midi.set_voice(self.voice)
-            self.notice = f"Voice -> {self.voice}"
+            self.set_notice(f"Voice -> {self.voice}", now)
         elif k == "c":
             self.channel = (self.channel + 1) % 16
             self.midi.set_channel(self.channel)
             self.midi.set_voice(self.voice)
-            self.notice = f"MIDI Channel -> {self.channel + 1}"
+            self.set_notice(f"MIDI Channel -> {self.channel + 1}", now)
         elif k == "p":
             self._ports = [None] + list_midi_outputs()
             self._port_idx = (self._port_idx + 1) % len(self._ports)
             try:
                 self.midi.set_port(self._ports[self._port_idx])
                 self.midi.set_voice(self.voice)
-                self.notice = f"MIDI Port -> {self.midi.port_name}"
+                self.set_notice(f"MIDI Port -> {self.midi.port_name}", now)
             except Exception as exc:
-                self.notice = f"MIDI Port error: {exc}"
+                self.set_notice(f"MIDI Port error: {exc}", now)
         elif k == "g":
             self.gate_idx = (self.gate_idx + 1) % len(GATE_PRESETS)
             self.analyzer.noise_floor = self.gate
-            self.notice = f"Mic Gate -> {self.gate:.3f}"
+            self.set_notice(f"Mic Gate -> {self.gate:.3f}", now)
         elif k == "f":
             self.feedback_guard = not self.feedback_guard
             self.analyzer.feedback_guard = self.feedback_guard
-            self.notice = f"Feedback Guard -> {'ON' if self.feedback_guard else 'OFF'}"
+            self.set_notice(f"Feedback Guard -> {'ON' if self.feedback_guard else 'OFF'}", now)
         elif k == "l":
             self.voice_leading = not self.voice_leading
             self.accompanist.voice_leading = self.voice_leading
             self.band.voice_leading = self.voice_leading
-            self.notice = f"Voice Leading -> {'ON' if self.voice_leading else 'OFF'}"
+            self.set_notice(f"Voice Leading -> {'ON' if self.voice_leading else 'OFF'}", now)
         elif k == "h":
             self.humanize = not self.humanize
             self.accompanist.humanize = self.humanize
             self.band.humanize = self.humanize
-            self.notice = f"Humanize -> {'ON' if self.humanize else 'OFF'}"
+            self.set_notice(f"Humanize -> {'ON' if self.humanize else 'OFF'}", now)
         elif k == "u":
             self.sustain_pedal = not self.sustain_pedal
             self.accompanist.sustain_pedal = self.sustain_pedal
             self.band.sustain_pedal = self.sustain_pedal
             if not self.sustain_pedal:
                 self.midi.set_sustain(False)
-            self.notice = f"Sustain Pedal (CC 64) -> {'ON' if self.sustain_pedal else 'OFF'}"
+            self.set_notice(f"Sustain Pedal (CC 64) -> {'ON' if self.sustain_pedal else 'OFF'}", now)
         elif k == "e":
             self.dynamic_energy = not self.dynamic_energy
             self.accompanist.dynamic_energy = self.dynamic_energy
             self.band.dynamic_energy = self.dynamic_energy
             if not self.dynamic_energy:
                 self.midi.set_voice(self.voice)
-            self.notice = f"Dynamic Energy (Verse/Chorus) -> {'ON' if self.dynamic_energy else 'OFF'}"
-        elif k == "7":
+            self.set_notice(f"Dynamic Energy (Verse/Chorus) -> {'ON' if self.dynamic_energy else 'OFF'}", now)
+        elif k == "7" and self.view == "jam":
             self.include_sevenths = not self.include_sevenths
             self.analyzer.include_sevenths = self.include_sevenths
-            self.notice = f"Chords -> {'Extended (+7ths)' if self.include_sevenths else 'Basic (Maj/Min)'}"
-        elif k == "k":
+            self.set_notice(f"Chords -> {'Extended (+7ths)' if self.include_sevenths else 'Basic (Maj/Min)'}", now)
+        elif k == "k" and self.view == "jam":
             if self.mode == "teach_loop" and self.looper.lock_now(now):
-                self.notice = "LOOP LOCKED — Solo freely!"
+                self.set_notice("LOOP LOCKED — Solo freely!", now)
         elif k == "r":
-            self.accompanist.reset(self.midi)
-            self.band.reset(self.midi)
-            self.trader.reset(self.midi)
-            self.looper.reset(self.accompanist, self.midi)
+            self.reset_outputs()
             self.analyzer.reset()
-            self.midi.all_notes_off()
-            self.notice = "Reset — all notes silenced"
+            if self.view == "teleprompter":
+                self.teleprompter.restart(now)
+                self.set_notice("Restarted — back to Bar 1", now)
+            else:
+                self.set_notice("Reset — all notes silenced", now)
 
 
 def _poll_keypress() -> str | None:
@@ -313,11 +446,12 @@ def _run_midi_test(console: Console, midi_port: str | None, channel: int, voice:
     console.print("[green]MIDI test complete.[/green]")
 
 
-def _run_teleprompter_mode(args: argparse.Namespace, console: Console, audio_device: int | str | None, channel_idx: int) -> None:
-    """Run dedicated Song-Sheet / Chord-Chart Sync Teleprompter mode."""
-    title = "Custom Chart"
-    bpm = 84.0
+def _build_initial_teleprompter(args: argparse.Namespace, console: Console) -> tuple[SongTeleprompter | None, str, str, float]:
+    """Build initial SongTeleprompter + (view, style, bpm) from CLI flags (or default Let It Be)."""
+    start_view = "teleprompter" if (args.preset or args.song or args.song_file) else "jam"
     style = args.style
+    bpm = 84.0
+
     if args.preset:
         preset = PRESET_SONGS[args.preset]
         title = f"{preset.title} — {preset.artist}"
@@ -329,161 +463,20 @@ def _run_teleprompter_mode(args: argparse.Namespace, console: Console, audio_dev
         p = Path(args.song_file)
         title = p.stem
         slots = parse_chart(p.read_text(encoding="utf-8"))
+    elif args.song:
+        title = "Custom Chart"
+        slots = parse_chart(args.song)
     else:
-        slots = parse_chart(args.song or "")
+        preset = PRESET_SONGS[PRESET_KEYS[0]]
+        title = f"{preset.title} — {preset.artist}"
+        bpm = preset.bpm
+        slots = parse_chart(preset.chart)
 
     if not slots:
         console.print("[red]Error: No valid chords found in chart.[/red]")
-        return
+        return None, start_view, style, bpm
 
-    teleprompter = SongTeleprompter(slots=slots, title=title, bpm=bpm, loop_song=True)
-    use_band = args.mode == "one_man_band"
-    style_idx = STYLES.index(style) if style in STYLES else 1
-    voice_idx = VOICE_KEYS.index(args.voice) if args.voice in VOICE_KEYS else 1
-
-    accompanist = Accompanist(
-        style=STYLES[style_idx],
-        default_bpm=bpm,
-        voice_leading=not args.no_voice_leading,
-        humanize=not args.no_humanize,
-        sustain_pedal=not args.no_sustain,
-        dynamic_energy=args.dynamic_energy,
-        base_voice=VOICE_KEYS[voice_idx],
-    )
-    band = OneManBand(
-        style=STYLES[style_idx],
-        default_bpm=bpm,
-        voice_leading=not args.no_voice_leading,
-        humanize=not args.no_humanize,
-        sustain_pedal=not args.no_sustain,
-        dynamic_energy=args.dynamic_energy,
-        base_voice=VOICE_KEYS[voice_idx],
-    )
-
-    with MidiOutput(port_name=args.midi_port, channel=channel_idx, dry_run=args.dry_run) as midi:
-        midi.set_voice(VOICE_KEYS[voice_idx])
-        stream_ctx = (
-            WavAudioStream(args.wav, sample_rate=44100, block_size=1024, realtime=not args.fast)
-            if args.wav
-            else LiveAudioStream(device=audio_device, sample_rate=None, block_size=1024)
-        )
-        with stream_ctx as audio:
-            analyzer = AudioAnalyzer(
-                sample_rate=audio.sample_rate,
-                noise_floor=args.gate,
-                feedback_guard=args.feedback_guard,
-                include_sevenths=True,
-                tracking_mode="continuous",
-            )
-            should_quit = False
-            ch_cur = channel_idx
-
-            def handle_tp_key(key: str, now: float) -> None:
-                nonlocal should_quit, use_band, style_idx, voice_idx, ch_cur
-                k = key.lower()
-                if k == "q":
-                    should_quit = True
-                elif k == "n":
-                    teleprompter.step_next(now)
-                elif k == "b":
-                    teleprompter.step_prev(now)
-                elif k == "r":
-                    teleprompter.restart(now)
-                    accompanist.reset(midi)
-                    band.reset(midi)
-                elif k == "o":
-                    use_band = not use_band
-                    accompanist.reset(midi)
-                    band.reset(midi)
-                elif k == "s":
-                    style_idx = (style_idx + 1) % len(STYLES)
-                    accompanist.style = STYLES[style_idx]
-                    band.style = STYLES[style_idx]
-                elif k == "v":
-                    voice_idx = (voice_idx + 1) % len(VOICE_KEYS)
-                    accompanist.base_voice = VOICE_KEYS[voice_idx]
-                    band.base_voice = VOICE_KEYS[voice_idx]
-                    midi.set_voice(VOICE_KEYS[voice_idx])
-                elif k == "c":
-                    ch_cur = (ch_cur + 1) % 16
-                    midi.set_channel(ch_cur)
-                    midi.set_voice(VOICE_KEYS[voice_idx])
-
-            def step(chunk, sim_time: float | None = None) -> tuple[ChordDetection, str]:
-                now = time.monotonic() if sim_time is None else sim_time
-                key = _poll_keypress()
-                if key:
-                    handle_tp_key(key, now)
-                last_trig = band.last_trigger_time if use_band else accompanist.last_trigger_time
-                raw_det = analyzer.process_chunk(
-                    chunk,
-                    timestamp=now,
-                    active_midi_notes=midi.active_notes,
-                    last_piano_trigger_time=last_trig,
-                )
-                chart_det, status = teleprompter.update(raw_det, now)
-                if use_band:
-                    band.update(chart_det, midi, now=now)
-                else:
-                    accompanist.update(chart_det, midi, now=now)
-                return chart_det, status
-
-            initial = ChordDetection(None, None, None, 0.0, 0.0, False, bpm)
-            try:
-                if args.no_ui:
-                    last_log = ""
-                    if isinstance(audio, WavAudioStream):
-                        sim_t = 0.0
-                        for chunk in audio.chunks():
-                            sim_t += len(chunk) / audio.sample_rate
-                            _, status = step(chunk, sim_time=sim_t if args.fast else None)
-                            if should_quit:
-                                break
-                            if status != last_log:
-                                print(status)
-                                last_log = status
-                    else:
-                        while not should_quit:
-                            chunk = audio.read_chunk()
-                            if chunk is None:
-                                continue
-                            _, status = step(chunk)
-                            if status != last_log:
-                                print(status)
-                                last_log = status
-                else:
-                    def render(det: ChordDetection, status: str):
-                        return render_teleprompter(
-                            teleprompter,
-                            det,
-                            midi.active_notes,
-                            audio.device_name,
-                            midi.port_name,
-                            STYLES[style_idx],
-                            VOICE_KEYS[voice_idx],
-                            use_band=use_band,
-                            channel=ch_cur + 1,
-                            status_text=status,
-                        )
-
-                    with Live(render(initial, f"READY: Play [{slots[0].label}] to start"), console=console, refresh_per_second=12) as live:
-                        if isinstance(audio, WavAudioStream):
-                            sim_t = 0.0
-                            for chunk in audio.chunks():
-                                sim_t += len(chunk) / audio.sample_rate
-                                det, status = step(chunk, sim_time=sim_t if args.fast else None)
-                                if should_quit:
-                                    break
-                                live.update(render(det, status))
-                        else:
-                            while not should_quit:
-                                chunk = audio.read_chunk()
-                                if chunk is None:
-                                    continue
-                                det, status = step(chunk)
-                                live.update(render(det, status))
-            except KeyboardInterrupt:
-                pass
+    return SongTeleprompter(slots=slots, title=title, bpm=bpm, loop_song=True), start_view, style, bpm
 
 
 def main() -> None:
@@ -505,13 +498,14 @@ def main() -> None:
     if audio_device is not None and audio_device.isdigit():
         audio_device = int(audio_device)
 
-    if args.preset or args.song or args.song_file:
-        _run_teleprompter_mode(args, console, audio_device, channel_idx)
+    teleprompter, start_view, init_style, init_bpm = _build_initial_teleprompter(args, console)
+    if teleprompter is None:
         return
 
     analyzer_mode = args.mode if args.mode in TRACKING_MODES else "strum_lock"
     accompanist = Accompanist(
-        style=args.style,
+        style=init_style,
+        default_bpm=init_bpm,
         voice_leading=not args.no_voice_leading,
         humanize=not args.no_humanize,
         sustain_pedal=not args.no_sustain,
@@ -519,7 +513,8 @@ def main() -> None:
         base_voice=args.voice,
     )
     band = OneManBand(
-        style=args.style,
+        style=init_style,
+        default_bpm=init_bpm,
         voice_leading=not args.no_voice_leading,
         humanize=not args.no_humanize,
         sustain_pedal=not args.no_sustain,
@@ -547,7 +542,7 @@ def main() -> None:
             )
             ctrl = LiveControlState(
                 mode=args.mode,
-                style=args.style,
+                style=init_style,
                 voice=args.voice,
                 channel=channel_idx,
                 gate=args.gate,
@@ -563,14 +558,33 @@ def main() -> None:
                 humanize=not args.no_humanize,
                 sustain_pedal=not args.no_sustain,
                 dynamic_energy=args.dynamic_energy,
+                view=start_view,
+                teleprompter=teleprompter,
+                preset_key=args.preset or PRESET_KEYS[0],
+                tp_use_band=args.mode == "one_man_band",
             )
-            initial = ChordDetection(None, None, None, 0.0, 0.0, False, None)
+            initial = ChordDetection(None, None, None, 0.0, 0.0, False, init_bpm if start_view == "teleprompter" else None)
 
             def step(chunk, sim_time: float | None = None) -> tuple[ChordDetection, str]:
                 now = time.monotonic() if sim_time is None else sim_time
                 key = _poll_keypress()
                 if key:
                     ctrl.handle_key(key, now=now)
+
+                if ctrl.view == "teleprompter":
+                    last_trig = band.last_trigger_time if ctrl.tp_use_band else accompanist.last_trigger_time
+                    raw_det = analyzer.process_chunk(
+                        chunk,
+                        timestamp=now,
+                        active_midi_notes=midi.active_notes,
+                        last_piano_trigger_time=last_trig,
+                    )
+                    chart_det, status = ctrl.teleprompter.update(raw_det, now)
+                    if ctrl.tp_use_band:
+                        band.update(chart_det, midi, now=now)
+                    else:
+                        accompanist.update(chart_det, midi, now=now)
+                    return chart_det, (ctrl.active_notice(now) or status)
 
                 mode = ctrl.mode
                 if mode in TRADE_MODES and trader.phase == "responding":
@@ -611,7 +625,7 @@ def main() -> None:
                     status = looper.update(det, accompanist, midi, now=now)
                 else:
                     accompanist.update(det, midi, now=now)
-                    status = ctrl.notice or f"Mode: {mode}"
+                    status = ctrl.active_notice(now) or f"Mode: {mode}"
                 return det, status
 
             try:
@@ -624,7 +638,7 @@ def main() -> None:
                             det, status = step(chunk, sim_time=sim_t if args.fast else None)
                             if ctrl.should_quit:
                                 break
-                            line = f"Chord: {det.chord_name} | {status}"
+                            line = status if ctrl.view == "teleprompter" else f"Chord: {det.chord_name} | {status}"
                             if line != last_log:
                                 print(line)
                                 last_log = line
@@ -634,12 +648,33 @@ def main() -> None:
                             if chunk is None:
                                 continue
                             det, status = step(chunk)
-                            line = f"Chord: {det.chord_name} | {status}"
+                            line = status if ctrl.view == "teleprompter" else f"Chord: {det.chord_name} | {status}"
                             if line != last_log:
                                 print(line)
                                 last_log = line
                 else:
                     def render(det: ChordDetection, status: str):
+                        if ctrl.view == "teleprompter":
+                            active_tier = band.energy.tier if ctrl.tp_use_band else accompanist.energy.tier
+                            return render_teleprompter(
+                                ctrl.teleprompter,
+                                det,
+                                midi.active_notes,
+                                audio.device_name,
+                                midi.port_name,
+                                ctrl.style,
+                                ctrl.voice,
+                                use_band=ctrl.tp_use_band,
+                                channel=ctrl.channel + 1,
+                                gate=ctrl.gate,
+                                feedback_guard=ctrl.feedback_guard,
+                                voice_leading=ctrl.voice_leading,
+                                humanize=ctrl.humanize,
+                                sustain_pedal=ctrl.sustain_pedal,
+                                dynamic_energy=ctrl.dynamic_energy,
+                                energy_tier=active_tier,
+                                status_text=status,
+                            )
                         active_tier = band.energy.tier if ctrl.mode == "one_man_band" else accompanist.energy.tier
                         return render_dashboard(
                             det,
@@ -661,7 +696,33 @@ def main() -> None:
                             energy_tier=active_tier,
                         )
 
-                    with Live(render(initial, f"Mode: {ctrl.mode}"), console=console, refresh_per_second=12) as live:
+                    def handle_custom_chart_prompt(live_ctx: Live) -> None:
+                        if not ctrl.prompt_custom_chart:
+                            return
+                        ctrl.prompt_custom_chart = False
+                        ctrl.reset_outputs()
+                        live_ctx.stop()
+                        try:
+                            console.print(
+                                "\n[bold cyan]Enter custom chord chart[/bold cyan] "
+                                "[dim](e.g. C G Am F | C G F C — press Enter to cancel):[/dim]"
+                            )
+                            raw_chart = input("Chart > ").strip()
+                            if raw_chart:
+                                ctrl.load_custom_chart(raw_chart, now=time.monotonic())
+                            else:
+                                ctrl.notice = "Custom chart cancelled"
+                        except (EOFError, KeyboardInterrupt):
+                            ctrl.notice = "Custom chart cancelled"
+                        finally:
+                            live_ctx.start()
+
+                    init_status = (
+                        f"READY: Play [{ctrl.teleprompter.slots[0].label}] to start"
+                        if ctrl.view == "teleprompter"
+                        else f"Mode: {ctrl.mode}"
+                    )
+                    with Live(render(initial, init_status), console=console, refresh_per_second=12) as live:
                         if isinstance(audio, WavAudioStream):
                             sim_t = 0.0
                             for chunk in audio.chunks():
@@ -669,6 +730,7 @@ def main() -> None:
                                 det, status = step(chunk, sim_time=sim_t if args.fast else None)
                                 if ctrl.should_quit:
                                     break
+                                handle_custom_chart_prompt(live)
                                 live.update(render(det, status))
                         else:
                             while not ctrl.should_quit:
@@ -676,6 +738,9 @@ def main() -> None:
                                 if chunk is None:
                                     continue
                                 det, status = step(chunk)
+                                if ctrl.should_quit:
+                                    break
+                                handle_custom_chart_prompt(live)
                                 live.update(render(det, status))
             except KeyboardInterrupt:
                 pass
