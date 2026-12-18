@@ -112,12 +112,13 @@ python -m src.main --wav path\to\guitar.wav --dry-run
 | `--no-voice-leading` | `False` | Disable smooth chord inversion voice leading. |
 | `--no-humanize` | `False` | Disable chord micro-roll and velocity humanization. |
 | `--no-sustain` | `False` | Disable automatic MIDI Sustain Pedal (`CC 64`). |
+| `--dynamic-energy` | `False` | Enable Dynamic Energy Following (soft Verse strings -> normal Build -> loud Chorus `coldplay_pulse` + octaves). |
 | `--dry-run` | `False` | Run without opening a physical MIDI output port. |
 | `--no-ui` | `False` | Print plain text updates instead of the Rich terminal dashboard. |
 
 ### Live Keyboard Shortcuts (While Running)
 Press single keys anytime in the terminal without restarting:
-`[M]` Mode · `[S]` Style · `[V]` Voice · `[C]` MIDI Channel · `[P]` MIDI Port · `[G]` Mic Gate · `[F]` Feedback Guard · `[L]` Voice Leading · `[H]` Humanize · `[U]` Sustain CC64 · `[7]` +7ths · `[K]` Lock Loop · `[R]` Reset · `[Q]` Quit
+`[M]` Mode · `[S]` Style · `[V]` Voice · `[C]` MIDI Channel · `[P]` MIDI Port · `[G]` Mic Gate · `[E]` Dynamic Energy · `[F]` Feedback Guard · `[L]` Voice Leading · `[H]` Humanize · `[U]` Sustain CC64 · `[7]` +7ths · `[K]` Lock Loop · `[R]` Reset · `[Q]` Quit
 
 ---
 

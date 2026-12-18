@@ -48,6 +48,7 @@ class LiveControlState:
         looper: ChordLooper,
         humanize: bool = True,
         sustain_pedal: bool = True,
+        dynamic_energy: bool = False,
     ) -> None:
         self.mode_idx = ALL_MODES.index(mode) if mode in ALL_MODES else 0
         self.style_idx = STYLES.index(style) if style in STYLES else 1
@@ -59,6 +60,7 @@ class LiveControlState:
         self.include_sevenths = include_sevenths
         self.humanize = humanize
         self.sustain_pedal = sustain_pedal
+        self.dynamic_energy = dynamic_energy
 
         self.midi = midi
         self.analyzer = analyzer
@@ -119,6 +121,8 @@ class LiveControlState:
             self.notice = f"Style -> {self.style}"
         elif k == "v":
             self.voice_idx = (self.voice_idx + 1) % len(VOICE_KEYS)
+            self.accompanist.base_voice = self.voice
+            self.band.base_voice = self.voice
             self.midi.set_voice(self.voice)
             self.notice = f"Voice -> {self.voice}"
         elif k == "c":
@@ -160,6 +164,13 @@ class LiveControlState:
             if not self.sustain_pedal:
                 self.midi.set_sustain(False)
             self.notice = f"Sustain Pedal (CC 64) -> {'ON' if self.sustain_pedal else 'OFF'}"
+        elif k == "e":
+            self.dynamic_energy = not self.dynamic_energy
+            self.accompanist.dynamic_energy = self.dynamic_energy
+            self.band.dynamic_energy = self.dynamic_energy
+            if not self.dynamic_energy:
+                self.midi.set_voice(self.voice)
+            self.notice = f"Dynamic Energy (Verse/Chorus) -> {'ON' if self.dynamic_energy else 'OFF'}"
         elif k == "7":
             self.include_sevenths = not self.include_sevenths
             self.analyzer.include_sevenths = self.include_sevenths
@@ -237,6 +248,11 @@ def _parse_args() -> argparse.Namespace:
         action="store_true",
         help="Disable automatic MIDI Sustain Pedal (CC 64).",
     )
+    parser.add_argument(
+        "--dynamic-energy",
+        action="store_true",
+        help="Enable Dynamic Energy Following (soft Verse -> normal Build -> loud Chorus with octaves).",
+    )
     parser.add_argument("--no-ui", action="store_true", help="Disable the Rich live dashboard and print plain logs.")
     return parser.parse_args()
 
@@ -302,12 +318,16 @@ def main() -> None:
         voice_leading=not args.no_voice_leading,
         humanize=not args.no_humanize,
         sustain_pedal=not args.no_sustain,
+        dynamic_energy=args.dynamic_energy,
+        base_voice=args.voice,
     )
     band = OneManBand(
         style=args.style,
         voice_leading=not args.no_voice_leading,
         humanize=not args.no_humanize,
         sustain_pedal=not args.no_sustain,
+        dynamic_energy=args.dynamic_energy,
+        base_voice=args.voice,
     )
     trader = RiffTrader(mode=args.mode if args.mode in TRADE_MODES else "trade_mirror")
     looper = ChordLooper()
@@ -345,6 +365,7 @@ def main() -> None:
                 looper=looper,
                 humanize=not args.no_humanize,
                 sustain_pedal=not args.no_sustain,
+                dynamic_energy=args.dynamic_energy,
             )
             initial = ChordDetection(None, None, None, 0.0, 0.0, False, None)
 
@@ -422,6 +443,7 @@ def main() -> None:
                                 last_log = line
                 else:
                     def render(det: ChordDetection, status: str):
+                        active_tier = band.energy.tier if ctrl.mode == "one_man_band" else accompanist.energy.tier
                         return render_dashboard(
                             det,
                             midi.active_notes,
@@ -438,6 +460,8 @@ def main() -> None:
                             include_sevenths=ctrl.include_sevenths,
                             humanize=ctrl.humanize,
                             sustain_pedal=ctrl.sustain_pedal,
+                            dynamic_energy=ctrl.dynamic_energy,
+                            energy_tier=active_tier,
                         )
 
                     with Live(render(initial, f"Mode: {ctrl.mode}"), console=console, refresh_per_second=12) as live:

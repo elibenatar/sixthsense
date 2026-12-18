@@ -22,6 +22,85 @@ STYLES = (
 # Styles that sound lush with sustain pedal (CC 64); crisp styles keep pedal up.
 _SUSTAIN_STYLES = {"sustained", "ballad", "arpeggio", "alberti", "coldplay_pulse"}
 
+ENERGY_TIERS = ("verse", "build", "chorus")
+
+
+class EnergyTracker:
+    """Tracks smoothed guitar RMS with hysteresis to classify Verse / Build / Chorus energy."""
+
+    def __init__(
+        self,
+        verse_max: float = 0.032,
+        chorus_min: float = 0.075,
+        hold_up_sec: float = 0.55,
+        hold_down_sec: float = 1.25,
+    ) -> None:
+        self.verse_max = verse_max
+        self.chorus_min = chorus_min
+        self.hold_up_sec = hold_up_sec
+        self.hold_down_sec = hold_down_sec
+        self.tier: str = "build"
+        self.smoothed_rms: float = 0.0
+        self._last_time: float | None = None
+        self._candidate: str | None = None
+        self._candidate_since: float = 0.0
+
+    def reset(self) -> None:
+        self.tier = "build"
+        self.smoothed_rms = 0.0
+        self._last_time = None
+        self._candidate = None
+        self._candidate_since = 0.0
+
+    def update(self, rms: float, now: float) -> str:
+        dt = 0.03 if self._last_time is None else max(0.005, min(0.2, now - self._last_time))
+        self._last_time = now
+
+        if rms <= 0.003:
+            return self.tier
+
+        # Faster rise when digging into a chorus, smoother decay when backing off.
+        tau = 0.35 if rms > self.smoothed_rms else 0.90
+        alpha = 1.0 - (2.718281828 ** (-dt / tau))
+        if self.smoothed_rms == 0.0:
+            self.smoothed_rms = rms
+        else:
+            self.smoothed_rms = (1.0 - alpha) * self.smoothed_rms + alpha * rms
+
+        # Hysteresis thresholds around verse_max and chorus_min.
+        target = self.tier
+        if self.tier == "verse":
+            if self.smoothed_rms >= self.chorus_min:
+                target = "chorus"
+            elif self.smoothed_rms >= self.verse_max * 1.25:
+                target = "build"
+        elif self.tier == "chorus":
+            if self.smoothed_rms <= self.verse_max:
+                target = "verse"
+            elif self.smoothed_rms <= self.chorus_min * 0.85:
+                target = "build"
+        else:  # build
+            if self.smoothed_rms >= self.chorus_min:
+                target = "chorus"
+            elif self.smoothed_rms <= self.verse_max:
+                target = "verse"
+
+        if target == self.tier:
+            self._candidate = None
+            return self.tier
+
+        if target != self._candidate:
+            self._candidate = target
+            self._candidate_since = now
+            return self.tier
+
+        is_ramp_up = ENERGY_TIERS.index(target) > ENERGY_TIERS.index(self.tier)
+        req_hold = self.hold_up_sec if is_ramp_up else self.hold_down_sec
+        if (now - self._candidate_since) >= req_hold:
+            self.tier = target
+            self._candidate = None
+        return self.tier
+
 
 def _chord_intervals(quality: str) -> tuple[int, ...]:
     if quality == "min":
@@ -95,6 +174,8 @@ class Accompanist:
         voice_leading: bool = True,
         humanize: bool = True,
         sustain_pedal: bool = True,
+        dynamic_energy: bool = False,
+        base_voice: str = "piano",
     ) -> None:
         if style not in STYLES:
             raise ValueError(f"Unknown style '{style}'. Choose from: {', '.join(STYLES)}")
@@ -104,6 +185,10 @@ class Accompanist:
         self.voice_leading = voice_leading
         self.humanize = humanize
         self.sustain_pedal = sustain_pedal
+        self.dynamic_energy = dynamic_energy
+        self.base_voice = base_voice
+        self.energy = EnergyTracker()
+        self._applied_energy_voice: str | None = None
 
         self._current_chord: str | None = None
         self._current_root: int | None = None
@@ -138,6 +223,29 @@ class Accompanist:
             return 0.0
         return self._rng.uniform(0.002, 0.005) if tight else self._rng.uniform(0.007, 0.013)
 
+    @property
+    def effective_style(self) -> str:
+        if not self.dynamic_energy:
+            return self.style
+        if self.energy.tier == "verse":
+            return "sustained"
+        if self.energy.tier == "chorus":
+            return "coldplay_pulse"
+        return self.style
+
+    @property
+    def energy_tier(self) -> str:
+        return self.energy.tier
+
+    def _energy_vel_scale(self) -> float:
+        if not self.dynamic_energy:
+            return 1.0
+        if self.energy.tier == "verse":
+            return 0.78
+        if self.energy.tier == "chorus":
+            return 1.18
+        return 1.0
+
     def reset(self, midi: MidiOutput | None = None) -> None:
         """Reset chord state, lift sustain pedal, and silence notes."""
         if midi is not None:
@@ -149,11 +257,14 @@ class Accompanist:
         self._current_voicing = None
         self._staccato_off_time = None
         self._step_index = 0
+        self.energy.reset()
+        self._applied_energy_voice = None
 
     def _subdivision_sec(self, beat_sec: float) -> float:
-        if self.style in ("arpeggio", "reggae_skank", "alberti", "coldplay_pulse"):
+        eff = self.effective_style
+        if eff in ("arpeggio", "reggae_skank", "alberti", "coldplay_pulse"):
             return beat_sec / 2.0
-        if self.style == "blues_shuffle":
+        if eff == "blues_shuffle":
             return beat_sec * (0.60 if self._step_index % 2 == 0 else 0.40)
         return beat_sec
 
@@ -176,20 +287,32 @@ class Accompanist:
             return
 
         self._last_sound_time = now
+        prev_tier = self.energy.tier
+        if self.dynamic_energy:
+            self.energy.update(detection.rms, now)
+        tier_changed = self.dynamic_energy and (self.energy.tier != prev_tier)
+
         chord_changed = detection.chord_name != self._current_chord
         bpm = detection.bpm or self.default_bpm
         beat_sec = 60.0 / bpm
 
-        if chord_changed:
-            self._current_chord = detection.chord_name
-            self._current_root = detection.root
-            self._current_quality = detection.quality
-            self._current_bass, self._current_voicing = build_voicing(
-                detection.root,
-                detection.quality,
-                prev_chord=self._current_voicing,
-                voice_leading=self.voice_leading,
-            )
+        if chord_changed or tier_changed:
+            if chord_changed:
+                self._current_chord = detection.chord_name
+                self._current_root = detection.root
+                self._current_quality = detection.quality
+                self._current_bass, self._current_voicing = build_voicing(
+                    detection.root,
+                    detection.quality,
+                    prev_chord=self._current_voicing,
+                    voice_leading=self.voice_leading,
+                )
+            # Soft verse uses warm strings (unless voice == 'keep'), build/chorus restores base voice.
+            if self.dynamic_energy and self.base_voice != "keep":
+                target_voice = "strings" if self.energy.tier == "verse" else self.base_voice
+                if target_voice != self._applied_energy_voice:
+                    midi.set_voice(target_voice)
+                    self._applied_energy_voice = target_voice
             self._step_index = 0
             self._trigger_step(midi, is_new_chord=True, now=now, beat_sec=beat_sec)
             self._last_step_time = now
@@ -197,13 +320,14 @@ class Accompanist:
             return
 
         subdivision = self._subdivision_sec(beat_sec)
+        eff = self.effective_style
 
-        if detection.strum_detected and self.style in ("sustained", "ballad"):
+        if detection.strum_detected and eff in ("sustained", "ballad"):
             self._step_index += 1
             self._trigger_step(midi, is_new_chord=False, now=now, beat_sec=beat_sec)
             self._last_step_time = now
             self.last_trigger_time = now
-        elif self.style != "sustained" and (now - self._last_step_time) >= subdivision:
+        elif eff != "sustained" and (now - self._last_step_time) >= subdivision:
             self._step_index += 1
             self._trigger_step(midi, is_new_chord=False, now=now, beat_sec=beat_sec)
             self._last_step_time = now
@@ -228,103 +352,113 @@ class Accompanist:
                 voice_leading=self.voice_leading,
             )
         bass_note = self._current_bass
-        chord_notes = self._current_voicing
+        chord_notes = list(self._current_voicing)
+        eff = self.effective_style
+        vel_scale = self._energy_vel_scale()
+        # Chorus energy adds octave doubling on top of the right-hand voicing!
+        if self.dynamic_energy and self.energy.tier == "chorus" and chord_notes:
+            top_oct = chord_notes[0] + 12
+            if top_oct <= 84 and top_oct not in chord_notes:
+                chord_notes.append(top_oct)
+
+        def sv(v: int) -> int:
+            return max(20, min(124, int(round(v * vel_scale))))
+
         self._staccato_off_time = None
 
-        use_sustain = self.sustain_pedal and self.style in _SUSTAIN_STYLES
+        use_sustain = self.sustain_pedal and eff in _SUSTAIN_STYLES
         if not use_sustain:
             midi.set_sustain(False)
         elif is_new_chord:
-            # Lift sustain pedal cleanly on chord changes so previous harmony never bleeds into the new chord.
             midi.set_sustain(False)
 
-        if self.style == "sustained":
+        if eff == "sustained":
             if is_new_chord:
                 midi.release_active_notes()
                 all_notes = [bass_note] + chord_notes
-                vels = [self._human_vel(75)] + self._chord_velocities(chord_notes, 70)
+                vels = [self._human_vel(sv(75))] + self._chord_velocities(chord_notes, sv(70))
                 midi.play_notes(all_notes, velocities=vels, roll_sec=self._chord_roll_sec())
                 if use_sustain:
                     midi.set_sustain(True)
             return
 
-        if self.style == "ballad":
+        if eff == "ballad":
             midi.release_active_notes()
             if self._step_index % 4 == 0:
                 all_notes = [bass_note] + chord_notes
-                vels = [self._human_vel(82)] + self._chord_velocities(chord_notes, 72)
+                vels = [self._human_vel(sv(82))] + self._chord_velocities(chord_notes, sv(72))
                 midi.play_notes(all_notes, velocities=vels, roll_sec=self._chord_roll_sec())
             else:
-                vels = self._chord_velocities(chord_notes, 58)
+                vels = self._chord_velocities(chord_notes, sv(58))
                 midi.play_notes(chord_notes, velocities=vels, roll_sec=self._chord_roll_sec())
             if use_sustain:
                 midi.set_sustain(True)
             return
 
-        if self.style == "arpeggio":
+        if eff == "arpeggio":
             pattern = [bass_note] + chord_notes + [chord_notes[0] + 12]
             note = pattern[self._step_index % len(pattern)]
             midi.release_active_notes()
-            vel = self._human_vel(80 if self._step_index % len(pattern) == 0 else 72)
+            vel = self._human_vel(sv(80 if self._step_index % len(pattern) == 0 else 72))
             midi.note_on(note, velocity=vel)
             if use_sustain:
                 midi.set_sustain(True)
             return
 
-        if self.style == "bass":
+        if eff == "bass":
             fifth = bass_note + 7
             note = bass_note if self._step_index % 2 == 0 else fifth
             midi.release_active_notes()
-            midi.note_on(note, velocity=self._human_vel(85 if self._step_index % 2 == 0 else 77))
+            midi.note_on(note, velocity=self._human_vel(sv(85 if self._step_index % 2 == 0 else 77)))
             return
 
-        if self.style == "reggae_skank":
+        if eff == "reggae_skank":
             midi.release_active_notes()
             if self._step_index % 2 == 1:
-                vels = self._chord_velocities(chord_notes, 82)
+                vels = self._chord_velocities(chord_notes, sv(82))
                 midi.play_notes(chord_notes, velocities=vels, roll_sec=self._chord_roll_sec(tight=True))
                 self._staccato_off_time = now + min(0.14, beat_sec * 0.22)
             elif self._step_index % 4 == 0:
-                midi.note_on(bass_note, velocity=self._human_vel(78))
+                midi.note_on(bass_note, velocity=self._human_vel(sv(78)))
                 self._staccato_off_time = now + min(0.20, beat_sec * 0.35)
             return
 
-        if self.style == "blues_shuffle":
+        if eff == "blues_shuffle":
             midi.release_active_notes()
             step = self._step_index % 4
             if step in (0, 1):
-                midi.play_notes([bass_note, bass_note + 7], velocity=self._human_vel(82 if step == 0 else 68))
+                midi.play_notes([bass_note, bass_note + 7], velocity=self._human_vel(sv(82 if step == 0 else 68)))
             else:
-                midi.play_notes([bass_note, bass_note + 9], velocity=self._human_vel(80 if step == 2 else 68))
+                midi.play_notes([bass_note, bass_note + 9], velocity=self._human_vel(sv(80 if step == 2 else 68)))
             if step in (0, 3):
                 rh = chord_notes[:3]
-                vels = self._chord_velocities(rh, 66 if step == 0 else 58)
+                vels = self._chord_velocities(rh, sv(66 if step == 0 else 58))
                 midi.play_notes(rh, velocities=vels, roll_sec=self._chord_roll_sec(tight=True))
             return
 
-        if self.style == "alberti":
+        if eff == "alberti":
             c0 = chord_notes[0]
             c1 = chord_notes[1] if len(chord_notes) > 1 else c0 + 4
             c2 = chord_notes[2] if len(chord_notes) > 2 else c0 + 7
             pattern = (c0, c2, c1, c2)
             midi.release_active_notes()
             if self._step_index % 4 == 0:
-                midi.note_on(bass_note, velocity=self._human_vel(76))
-            midi.note_on(pattern[self._step_index % 4], velocity=self._human_vel(70))
+                midi.note_on(bass_note, velocity=self._human_vel(sv(76)))
+            midi.note_on(pattern[self._step_index % 4], velocity=self._human_vel(sv(70)))
             if use_sustain:
                 midi.set_sustain(True)
             return
 
-        if self.style == "coldplay_pulse":
+        if eff == "coldplay_pulse":
             midi.release_active_notes()
             step = self._step_index % 8
             base_vel = 84 if step in (0, 4) else (68 if step % 2 == 0 else 60)
             if step in (0, 4):
                 all_notes = [bass_note] + chord_notes
-                vels = [self._human_vel(82)] + self._chord_velocities(chord_notes, base_vel)
+                vels = [self._human_vel(sv(82))] + self._chord_velocities(chord_notes, sv(base_vel))
                 midi.play_notes(all_notes, velocities=vels, roll_sec=self._chord_roll_sec(tight=True))
             else:
-                vels = self._chord_velocities(chord_notes, base_vel)
+                vels = self._chord_velocities(chord_notes, sv(base_vel))
                 midi.play_notes(chord_notes, velocities=vels, roll_sec=self._chord_roll_sec(tight=True))
             if use_sustain:
                 midi.set_sustain(True)

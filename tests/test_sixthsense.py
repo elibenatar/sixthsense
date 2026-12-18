@@ -325,6 +325,9 @@ class TestSixthSense(unittest.TestCase):
             self.assertFalse(accompanist.humanize)
             ctrl.handle_key("u")
             self.assertFalse(accompanist.sustain_pedal)
+            ctrl.handle_key("e")
+            self.assertTrue(accompanist.dynamic_energy)
+            self.assertTrue(band.dynamic_energy)
             ctrl.handle_key("q")
             self.assertTrue(ctrl.should_quit)
 
@@ -378,6 +381,28 @@ class TestSixthSense(unittest.TestCase):
         # If user puts primary Keys on Ch 2 (index 1), Bass shifts to Ch 3 (index 2).
         with MidiOutput(dry_run=True, channel=1) as midi_ch2:
             self.assertEqual(OneManBand.bass_channel(midi_ch2), 2)
+
+    def test_dynamic_energy_following_verse_and_chorus_octaves(self) -> None:
+        with MidiOutput(dry_run=True, channel=0) as midi:
+            acc = Accompanist(style="ballad", dynamic_energy=True, base_voice="piano")
+            acc.energy.hold_up_sec = 0.2
+            acc.energy.hold_down_sec = 0.2
+
+            # Soft RMS (~0.015) settles into VERSE -> effective style 'sustained'.
+            t = 1.0
+            for _ in range(15):
+                acc.update(ChordDetection("C", 0, "maj", 0.9, 0.015, False, 90.0), midi, now=t)
+                t += 0.05
+            self.assertEqual(acc.energy_tier, "verse")
+            self.assertEqual(acc.effective_style, "sustained")
+
+            # Loud RMS (~0.14) ramps up into CHORUS -> effective style 'coldplay_pulse' + octave doubling (C5=72).
+            for _ in range(15):
+                acc.update(ChordDetection("C", 0, "maj", 0.9, 0.14, True, 90.0), midi, now=t)
+                t += 0.05
+            self.assertEqual(acc.energy_tier, "chorus")
+            self.assertEqual(acc.effective_style, "coldplay_pulse")
+            self.assertIn(72, midi.active_notes)  # Octave C5 added above C4-E4-G4
 
 
 if __name__ == "__main__":

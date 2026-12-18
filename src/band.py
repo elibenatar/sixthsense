@@ -5,7 +5,7 @@ from __future__ import annotations
 import random
 import time
 
-from src.accompanist import build_voicing
+from src.accompanist import EnergyTracker, build_voicing
 from src.analyzer import ChordDetection
 from src.midi_out import MidiOutput
 
@@ -32,6 +32,8 @@ class OneManBand:
         voice_leading: bool = True,
         humanize: bool = True,
         sustain_pedal: bool = True,
+        dynamic_energy: bool = False,
+        base_voice: str = "piano",
     ) -> None:
         self.style = style
         self.default_bpm = default_bpm
@@ -39,6 +41,10 @@ class OneManBand:
         self.voice_leading = voice_leading
         self.humanize = humanize
         self.sustain_pedal = sustain_pedal
+        self.dynamic_energy = dynamic_energy
+        self.base_voice = base_voice
+        self.energy = EnergyTracker()
+        self._applied_energy_voice: str | None = None
 
         self._current_chord: str | None = None
         self._current_root: int | None = None
@@ -73,6 +79,16 @@ class OneManBand:
             return 0.0
         return self._rng.uniform(0.002, 0.004) if tight else self._rng.uniform(0.006, 0.011)
 
+    @property
+    def effective_style(self) -> str:
+        if not self.dynamic_energy:
+            return self.style
+        if self.energy.tier == "verse":
+            return "sustained"
+        if self.energy.tier == "chorus":
+            return "coldplay_pulse"
+        return self.style
+
     def reset(self, midi: MidiOutput | None = None) -> None:
         if midi is not None:
             midi.all_notes_off()
@@ -83,9 +99,11 @@ class OneManBand:
         self._bass_initialized = False
         self._staccato_off_time = None
         self._step_index = 0
+        self.energy.reset()
+        self._applied_energy_voice = None
 
     def _subdivision_sec(self, beat_sec: float) -> float:
-        if self.style == "blues_shuffle":
+        if self.effective_style == "blues_shuffle":
             return beat_sec * (0.60 if self._step_index % 2 == 0 else 0.40)
         return beat_sec / 2.0  # 8th-note grid for full band drums/bass/keys
 
@@ -105,6 +123,11 @@ class OneManBand:
             return f"ONE MAN BAND: {self._current_chord} (Ch {midi.channel + 1} Keys · Ch {self.bass_channel(midi) + 1} Bass · Ch 10 Drums)"
 
         self._last_sound_time = now
+        prev_tier = self.energy.tier
+        if self.dynamic_energy:
+            self.energy.update(detection.rms, now)
+        tier_changed = self.dynamic_energy and (self.energy.tier != prev_tier)
+
         bpm = detection.bpm or self.default_bpm
         beat_sec = 60.0 / bpm
 
@@ -112,16 +135,22 @@ class OneManBand:
             midi.set_voice(ACOUSTIC_BASS_PROGRAM, channel=self.bass_channel(midi))
             self._bass_initialized = True
 
-        if detection.chord_name != self._current_chord:
-            self._current_chord = detection.chord_name
-            self._current_root = detection.root
-            self._current_quality = detection.quality
-            _, self._current_voicing = build_voicing(
-                detection.root,
-                detection.quality,
-                prev_chord=self._current_voicing,
-                voice_leading=self.voice_leading,
-            )
+        if detection.chord_name != self._current_chord or tier_changed:
+            if detection.chord_name != self._current_chord:
+                self._current_chord = detection.chord_name
+                self._current_root = detection.root
+                self._current_quality = detection.quality
+                _, self._current_voicing = build_voicing(
+                    detection.root,
+                    detection.quality,
+                    prev_chord=self._current_voicing,
+                    voice_leading=self.voice_leading,
+                )
+            if self.dynamic_energy and self.base_voice != "keep":
+                target_voice = "strings" if self.energy.tier == "verse" else self.base_voice
+                if target_voice != self._applied_energy_voice:
+                    midi.set_voice(target_voice, channel=midi.channel)
+                    self._applied_energy_voice = target_voice
             self._step_index = 0
             self._trigger_band_step(midi, is_new_chord=True, now=now, beat_sec=beat_sec)
             self._last_step_time = now
@@ -132,8 +161,9 @@ class OneManBand:
             self._last_step_time = now
             self.last_trigger_time = now
 
+        energy_tag = f" · {self.energy.tier.upper()}" if self.dynamic_energy else ""
         return (
-            f"ONE MAN BAND ({bpm:.0f} BPM): {self._current_chord} "
+            f"ONE MAN BAND ({bpm:.0f} BPM{energy_tag}): {self._current_chord} "
             f"[Ch {midi.channel + 1} Keys · Ch {self.bass_channel(midi) + 1} Bass · Ch 10 Drums]"
         )
 
@@ -151,7 +181,17 @@ class OneManBand:
         bass_ch = self.bass_channel(midi)
         step = self._step_index % 8  # 8 eighth-notes per 4/4 bar
         root = self._current_root
-        chord = self._current_voicing
+        chord = list(self._current_voicing)
+        eff = self.effective_style
+        vel_scale = (0.78 if self.energy.tier == "verse" else (1.18 if self.energy.tier == "chorus" else 1.0)) if self.dynamic_energy else 1.0
+
+        if self.dynamic_energy and self.energy.tier == "chorus" and chord:
+            top_oct = chord[0] + 12
+            if top_oct <= 84 and top_oct not in chord:
+                chord.append(top_oct)
+
+        def sv(v: int) -> int:
+            return max(20, min(124, int(round(v * vel_scale))))
 
         # Acoustic bass pocket: C2..B2 (MIDI 36..47)
         bass_root = 36 + root
@@ -161,102 +201,103 @@ class OneManBand:
 
         # ---- 1. DRUMS (Channel 10) ----
         midi.release_active_notes(channel=DRUM_CH)
-        if self.style == "reggae_skank":
-            # Classic One-Drop: Kick + Snare on beat 3 (step 4), crisp 8th hats.
-            midi.note_on(HIHAT_OPEN if step == 6 else HIHAT_CLOSED, self._vel(66 if step % 2 == 0 else 50), channel=DRUM_CH)
+        if self.dynamic_energy and self.energy.tier == "verse":
+            # Soft verse: gentle hi-hat pulse + light kick on beat 1 only.
+            midi.note_on(HIHAT_CLOSED, self._vel(sv(54 if step % 2 == 0 else 42)), channel=DRUM_CH)
+            if step == 0:
+                midi.note_on(KICK, self._vel(sv(76)), channel=DRUM_CH)
+        elif eff == "reggae_skank":
+            midi.note_on(HIHAT_OPEN if step == 6 else HIHAT_CLOSED, self._vel(sv(66 if step % 2 == 0 else 50)), channel=DRUM_CH)
             if step == 4:
-                midi.note_on(KICK, self._vel(96), channel=DRUM_CH)
-                midi.note_on(SNARE, self._vel(86), channel=DRUM_CH)
-        elif self.style == "coldplay_pulse":
-            # Driving rock groove.
-            midi.note_on(HIHAT_CLOSED, self._vel(72 if step % 2 == 0 else 56), channel=DRUM_CH)
+                midi.note_on(KICK, self._vel(sv(96)), channel=DRUM_CH)
+                midi.note_on(SNARE, self._vel(sv(86)), channel=DRUM_CH)
+        elif eff == "coldplay_pulse":
+            midi.note_on(HIHAT_CLOSED, self._vel(sv(72 if step % 2 == 0 else 56)), channel=DRUM_CH)
             if step in (0, 3, 4):
-                midi.note_on(KICK, self._vel(98 if step in (0, 4) else 80), channel=DRUM_CH)
+                midi.note_on(KICK, self._vel(sv(98 if step in (0, 4) else 80)), channel=DRUM_CH)
             if step in (2, 6):
-                midi.note_on(SNARE, self._vel(92), channel=DRUM_CH)
+                midi.note_on(SNARE, self._vel(sv(92)), channel=DRUM_CH)
         else:
-            # Classic Pop / Rock / Blues 8th-note beat: Kick 1 & 3, Snare 2 & 4, Hi-Hat on 8ths.
-            midi.note_on(HIHAT_CLOSED, self._vel(68 if step % 2 == 0 else 52), channel=DRUM_CH)
+            midi.note_on(HIHAT_CLOSED, self._vel(sv(68 if step % 2 == 0 else 52)), channel=DRUM_CH)
             if step in (0, 4):
-                midi.note_on(KICK, self._vel(96 if step == 0 else 88), channel=DRUM_CH)
+                midi.note_on(KICK, self._vel(sv(96 if step == 0 else 88)), channel=DRUM_CH)
             if step in (2, 6):
-                midi.note_on(SNARE, self._vel(88), channel=DRUM_CH)
+                midi.note_on(SNARE, self._vel(sv(88)), channel=DRUM_CH)
 
-        if is_new_chord and step == 0:
-            midi.note_on(CRASH, self._vel(64), channel=DRUM_CH)
+        if is_new_chord and step == 0 and not (self.dynamic_energy and self.energy.tier == "verse"):
+            midi.note_on(CRASH, self._vel(sv(68)), channel=DRUM_CH)
 
         # ---- 2. ACOUSTIC BASS (Channel 2) ----
-        if self.style == "blues_shuffle":
+        if eff == "blues_shuffle":
             if step in (0, 2, 4, 6):
                 third = bass_root + (3 if self._current_quality == "min" else 4)
                 walk = {0: bass_root, 2: third, 4: bass_root + 7, 6: bass_root + 9}
                 midi.release_active_notes(channel=bass_ch)
-                midi.note_on(walk[step], self._vel(90 if step == 0 else 82), channel=bass_ch)
-        elif self.style == "reggae_skank":
+                midi.note_on(walk[step], self._vel(sv(90 if step == 0 else 82)), channel=bass_ch)
+        elif eff == "reggae_skank":
             if step in (0, 3, 6):
                 midi.release_active_notes(channel=bass_ch)
-                midi.note_on(bass_root if step != 6 else bass_fifth, self._vel(92 if step == 0 else 78), channel=bass_ch)
-        elif self.style == "coldplay_pulse":
+                midi.note_on(bass_root if step != 6 else bass_fifth, self._vel(sv(92 if step == 0 else 78)), channel=bass_ch)
+        elif eff == "coldplay_pulse":
             midi.release_active_notes(channel=bass_ch)
-            midi.note_on(bass_root, self._vel(90 if step in (0, 4) else 74), channel=bass_ch)
+            midi.note_on(bass_root, self._vel(sv(90 if step in (0, 4) else 74)), channel=bass_ch)
         else:
             if step in (0, 4, 7):
                 midi.release_active_notes(channel=bass_ch)
                 note = bass_root if step in (0, 7) else bass_fifth
                 vel = 92 if step == 0 else (84 if step == 4 else 72)
-                midi.note_on(note, self._vel(vel), channel=bass_ch)
+                midi.note_on(note, self._vel(sv(vel)), channel=bass_ch)
 
         # ---- 3. KEYS / CHORDS (Primary Channel, default Ch 1) ----
-        use_sustain = self.sustain_pedal and self.style not in ("reggae_skank", "blues_shuffle")
+        use_sustain = self.sustain_pedal and eff not in ("reggae_skank", "blues_shuffle")
         if not use_sustain:
             midi.set_sustain(False, channel=keys_ch)
         elif is_new_chord:
             midi.set_sustain(False, channel=keys_ch)
 
-        if self.style == "reggae_skank":
+        if eff == "reggae_skank":
             if step % 2 == 1:
                 midi.release_active_notes(channel=keys_ch)
-                midi.play_notes(chord, velocities=self._chord_vels(chord, 80), roll_sec=self._roll_sec(tight=True), channel=keys_ch)
+                midi.play_notes(chord, velocities=self._chord_vels(chord, sv(80)), roll_sec=self._roll_sec(tight=True), channel=keys_ch)
                 self._staccato_off_time = now + min(0.14, beat_sec * 0.22)
-        elif self.style == "blues_shuffle":
+        elif eff == "blues_shuffle":
             if step in (0, 5):
                 midi.release_active_notes(channel=keys_ch)
                 rh = chord[:3]
-                midi.play_notes(rh, velocities=self._chord_vels(rh, 72 if step == 0 else 64), roll_sec=self._roll_sec(tight=True), channel=keys_ch)
-        elif self.style == "arpeggio":
+                midi.play_notes(rh, velocities=self._chord_vels(rh, sv(72 if step == 0 else 64)), roll_sec=self._roll_sec(tight=True), channel=keys_ch)
+        elif eff == "arpeggio":
             pattern = chord + [chord[0] + 12]
             midi.release_active_notes(channel=keys_ch)
-            midi.note_on(pattern[step % len(pattern)], self._vel(74), channel=keys_ch)
+            midi.note_on(pattern[step % len(pattern)], self._vel(sv(74)), channel=keys_ch)
             if use_sustain:
                 midi.set_sustain(True, channel=keys_ch)
-        elif self.style == "alberti":
+        elif eff == "alberti":
             c0 = chord[0]
             c1 = chord[1] if len(chord) > 1 else c0 + 4
             c2 = chord[2] if len(chord) > 2 else c0 + 7
             pattern = (c0, c2, c1, c2)
             midi.release_active_notes(channel=keys_ch)
-            midi.note_on(pattern[step % 4], self._vel(72), channel=keys_ch)
+            midi.note_on(pattern[step % 4], self._vel(sv(72)), channel=keys_ch)
             if use_sustain:
                 midi.set_sustain(True, channel=keys_ch)
-        elif self.style == "coldplay_pulse":
+        elif eff == "coldplay_pulse":
             midi.release_active_notes(channel=keys_ch)
             base_vel = 80 if step in (0, 4) else (66 if step % 2 == 0 else 58)
-            midi.play_notes(chord, velocities=self._chord_vels(chord, base_vel), roll_sec=self._roll_sec(tight=True), channel=keys_ch)
+            midi.play_notes(chord, velocities=self._chord_vels(chord, sv(base_vel)), roll_sec=self._roll_sec(tight=True), channel=keys_ch)
             if use_sustain:
                 midi.set_sustain(True, channel=keys_ch)
-        elif self.style == "sustained":
+        elif eff == "sustained":
             if is_new_chord:
                 midi.release_active_notes(channel=keys_ch)
-                midi.play_notes(chord, velocities=self._chord_vels(chord, 70), roll_sec=self._roll_sec(), channel=keys_ch)
+                midi.play_notes(chord, velocities=self._chord_vels(chord, sv(70)), roll_sec=self._roll_sec(), channel=keys_ch)
                 if use_sustain:
                     midi.set_sustain(True, channel=keys_ch)
         else:
-            # Default ballad/pop keys: full chord on beat 1, gentle pulse on beat 3.
             if step in (0, 4):
                 midi.release_active_notes(channel=keys_ch)
                 midi.play_notes(
                     chord,
-                    velocities=self._chord_vels(chord, 74 if step == 0 else 60),
+                    velocities=self._chord_vels(chord, sv(74 if step == 0 else 60)),
                     roll_sec=self._roll_sec(),
                     channel=keys_ch,
                 )

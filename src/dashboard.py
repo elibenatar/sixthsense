@@ -47,6 +47,8 @@ def render_dashboard(
     include_sevenths: bool = False,
     humanize: bool = True,
     sustain_pedal: bool = True,
+    dynamic_energy: bool = False,
+    energy_tier: str = "build",
 ) -> Panel:
     """Build the Rich Panel representing the current SixthSense studio state."""
     grid = Table.grid(expand=True, padding=(0, 1))
@@ -116,13 +118,22 @@ def render_dashboard(
         _control_cell("H", "Humanize", "ON" if humanize else "OFF", "green" if humanize else "dim"),
         _control_cell("U", "Sustain CC64", "ON" if sustain_pedal else "OFF", "green" if sustain_pedal else "dim"),
     )
-    controls.add_row(
-        _control_cell("F", "Feedback", "ON" if feedback_guard else "OFF", "yellow" if feedback_guard else "dim"),
-        _control_cell("K", "Lock Loop", "Ready" if mode == "teach_loop" else "(Teach & Solo)", "yellow" if mode == "teach_loop" else "dim"),
+    energy_val = energy_tier.upper() if dynamic_energy else "OFF"
+    energy_style = (
+        "bold magenta" if (dynamic_energy and energy_tier == "chorus")
+        else ("cyan" if (dynamic_energy and energy_tier == "verse") else ("green" if dynamic_energy else "dim"))
     )
     controls.add_row(
+        _control_cell("E", "Dyn Energy", energy_val, energy_style),
+        _control_cell("F", "Feedback", "ON" if feedback_guard else "OFF", "yellow" if feedback_guard else "dim"),
+    )
+    controls.add_row(
+        _control_cell("K", "Lock Loop", "Ready" if mode == "teach_loop" else "(Teach & Solo)", "yellow" if mode == "teach_loop" else "dim"),
         _control_cell("R", "Reset", "All Notes Off", "dim"),
+    )
+    controls.add_row(
         _control_cell("Q", "Quit", "Exit cleanly", "dim"),
+        Text(""),
     )
 
     outer = Table.grid(expand=True)
