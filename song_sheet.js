@@ -1,4 +1,4 @@
-import { NOTE_NAMES } from "./analyzer.js";
+import { NOTE_NAMES } from "./analyzer.js?v=052";
 
 const FLAT_TO_SHARP = {
   DB: "C#",

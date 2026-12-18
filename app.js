@@ -1,8 +1,8 @@
-import { NOTE_NAMES, WebAudioAnalyzer } from "./analyzer.js";
-import { WebAccompanist, WebOutput, midiToNoteName } from "./accompanist.js";
-import { WebOneManBand } from "./band.js";
-import { WebChordLooper, WebRiffTrader } from "./riff_trader.js";
-import { PRESET_SONGS, WebSongTeleprompter, parseChart } from "./song_sheet.js";
+import { NOTE_NAMES, WebAudioAnalyzer } from "./analyzer.js?v=052";
+import { WebAccompanist, WebOutput, midiToNoteName } from "./accompanist.js?v=052";
+import { WebOneManBand } from "./band.js?v=052";
+import { WebChordLooper, WebRiffTrader } from "./riff_trader.js?v=052";
+import { PRESET_SONGS, WebSongTeleprompter, parseChart } from "./song_sheet.js?v=052";
 
 const TRADE_MODES = new Set(["trade_mirror", "trade_harmony", "trade_answer"]);
 const CHORD_MODES = new Set(["strum_lock", "individual", "continuous"]);

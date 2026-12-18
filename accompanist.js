@@ -1,4 +1,4 @@
-import { NOTE_NAMES } from "./analyzer.js";
+import { NOTE_NAMES } from "./analyzer.js?v=052";
 
 const SUSTAIN_STYLES = new Set(["sustained", "ballad", "arpeggio", "alberti", "coldplay_pulse"]);
 const ENERGY_TIERS = ["verse", "build", "chorus"];
