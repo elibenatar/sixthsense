@@ -47,6 +47,7 @@ flowchart LR
 
 ## Features
 
+* **Two Dedicated Views (Top Tab Bar):** Switch cleanly between **🎸 Free Jam** (real-time open chord detection, One Man Band, Trade Riffs, 4-Chord Looper) and **📜 Song-Sheet Teleprompter** (a distraction-free bar-by-bar music-stand view that tracks your position through a loaded chord chart and never plays a wrong chord).
 * **Any USB-MIDI Keyboard + Built-In Synth:** Enumerates all connected Web MIDI ports with selectable **MIDI Channel (1–16)** and **Keep Keyboard Voice** support, or plays directly through your speakers/headphones using the built-in **Browser Synth**.
 * **Raw Low-Latency Audio Pipeline:** Disables browser voice filtering (`echoCancellation`, `noiseSuppression`, `autoGainControl`) and runs a `4096`-sample FFT with dB noise-floor rejection, parabolic peak picking, bass-root weighting, and frame-rate-independent smoothing (smooth on both 60 Hz laptops and 120 Hz phones).
 * **Smooth Voice Leading:** Automatically picks the closest chord inversion around Middle C–E5 for natural piano transitions (toggleable on/off).
@@ -56,7 +57,17 @@ flowchart LR
 
 ---
 
-## Jam & Tracking Modes
+## Song-Sheet Teleprompter Mode (`📜 Song-Sheet Teleprompter` Tab)
+
+Load a chord chart—either from **6 built-in starter songs** (*Let It Be*, *Knockin' on Heaven's Door*, *Zombie*, *Wagon Wheel*, *House of the Rising Sun*, *12-Bar Blues in E*) or by pasting any custom progression (`C G Am F | C G F C`, optional `[Verse]`/`[Chorus]` section labels)—and play at your own pace:
+
+* **Zero Wrong Chords:** Instead of guessing across all 36 chords, SixthSense compares your guitar's live chromagram strictly against **Current Chord vs. Next Chord** in the chart, advancing smoothly bar-by-bar as soon as you switch.
+* **Music-Stand Spotlight & Clickable Chart Grid:** Displays `Previous | CURRENT CHORD | Next Up ->` in large stage-readable tiles, a live **Next Chord Match** meter, manual `◀ Prev` / `Next ▶` / `↺ Restart` transport buttons, and click-to-jump chord tiles.
+* **Solo Piano or One Man Band:** Choose between **Solo Piano** accompaniment or the full **One Man Band** (Keys + Bass + Drums) while following your song sheet, with optional **Loop Song** repeat.
+
+---
+
+## Jam & Tracking Modes (`🎸 Free Jam` Tab)
 
 | Category | Mode | Description |
 | :--- | :--- | :--- |
@@ -98,3 +109,4 @@ flowchart LR
 * `analyzer.js` — Real-time chromagram chord matcher, fundamental pitch extractor, strum/BPM tracker, and Feedback Guard.
 * `accompanist.js` — Voice-led chord voicing generator, 8 accompaniment styles, and Web MIDI / Web Audio synth output.
 * `riff_trader.js` — Call-and-Response `WebRiffTrader` and 4-chord `WebChordLooper`.
+* `song_sheet.js` — Chord-chart parser (`parseChart`), 6 built-in starter songs, and `WebSongTeleprompter` current-vs-next tracker.

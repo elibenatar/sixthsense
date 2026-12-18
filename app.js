@@ -2,16 +2,30 @@ import { NOTE_NAMES, WebAudioAnalyzer } from "./analyzer.js";
 import { WebAccompanist, WebOutput, midiToNoteName } from "./accompanist.js";
 import { WebOneManBand } from "./band.js";
 import { WebChordLooper, WebRiffTrader } from "./riff_trader.js";
+import { PRESET_SONGS, WebSongTeleprompter, parseChart } from "./song_sheet.js";
 
 const TRADE_MODES = new Set(["trade_mirror", "trade_harmony", "trade_answer"]);
 const CHORD_MODES = new Set(["strum_lock", "individual", "continuous"]);
 const ANALYSIS_INTERVAL_MS = 28; // ~35 Hz DSP & UI cadence
-const SCHEDULER_INTERVAL_MS = 20; // Decoupled 50 Hz lookahead clock for jitter-free note timing
+const SCHEDULER_INTERVAL_MS = 20; // Decoupled 50 Hz lookahead clock
 
+// Tabs
+const tabJam = document.getElementById("tabJam");
+const tabSongSheet = document.getElementById("tabSongSheet");
+const jamControls = document.getElementById("jamControls");
+const jamLiveView = document.getElementById("jamLiveView");
+const songSheetSetup = document.getElementById("songSheetSetup");
+const songSheetLiveView = document.getElementById("songSheetLiveView");
+
+// Shared Hardware Controls
 const toggleBtn = document.getElementById("toggleBtn");
 const audioSelect = document.getElementById("audioSelect");
 const midiSelect = document.getElementById("midiSelect");
 const channelSelect = document.getElementById("channelSelect");
+const statusText = document.getElementById("statusText");
+const pianoKeyboard = document.getElementById("pianoKeyboard");
+
+// Free Jam Controls & Readouts
 const styleSelect = document.getElementById("styleSelect");
 const voiceSelect = document.getElementById("voiceSelect");
 const gateSlider = document.getElementById("gateSlider");
@@ -40,13 +54,31 @@ const bpmDisplay = document.getElementById("bpmDisplay");
 const energyBadge = document.getElementById("energyBadge");
 const levelBar = document.getElementById("levelBar");
 const notesDisplay = document.getElementById("notesDisplay");
-const statusText = document.getElementById("statusText");
-const pianoKeyboard = document.getElementById("pianoKeyboard");
 const chromaGrid = document.getElementById("chromaGrid");
+
+// Song-Sheet Teleprompter Controls & Readouts
+const presetSongSelect = document.getElementById("presetSongSelect");
+const tpEnsembleSelect = document.getElementById("tpEnsembleSelect");
+const tpStyleSelect = document.getElementById("tpStyleSelect");
+const tpLoopToggle = document.getElementById("tpLoopToggle");
+const chartInput = document.getElementById("chartInput");
+const loadChartBtn = document.getElementById("loadChartBtn");
+const tpStatusText = document.getElementById("tpStatusText");
+const tpPrevBtn = document.getElementById("tpPrevBtn");
+const tpNextBtn = document.getElementById("tpNextBtn");
+const tpRestartBtn = document.getElementById("tpRestartBtn");
+const tpPrevChord = document.getElementById("tpPrevChord");
+const tpCurrChord = document.getElementById("tpCurrChord");
+const tpNextChord = document.getElementById("tpNextChord");
+const tpNextMatchText = document.getElementById("tpNextMatchText");
+const tpBarCounter = document.getElementById("tpBarCounter");
+const tpNextMatchBar = document.getElementById("tpNextMatchBar");
+const tpChartGrid = document.getElementById("tpChartGrid");
 
 const BLACK_PCS = new Set([1, 3, 6, 8, 10]);
 const keyElements = new Map();
 const chromaBars = [];
+let tpTileElements = [];
 
 function buildKeyboard() {
   for (let midi = 43; midi <= 79; midi++) {
@@ -84,6 +116,7 @@ function buildChromaBars() {
 buildKeyboard();
 buildChromaBars();
 
+let activeTab = "jam"; // "jam" | "teleprompter"
 let midiAccess = null;
 let audioCtx = null;
 let mediaStream = null;
@@ -107,12 +140,18 @@ let band = new WebOneManBand(
 );
 let trader = new WebRiffTrader("trade_mirror");
 let looper = new WebChordLooper(4, 4);
+let teleprompter = new WebSongTeleprompter(
+  parseChart(PRESET_SONGS.let_it_be.chart),
+  `${PRESET_SONGS.let_it_be.title} — ${PRESET_SONGS.let_it_be.artist}`,
+  PRESET_SONGS.let_it_be.bpm,
+  tpLoopToggle.checked
+);
 let output = new WebOutput(null);
 let rafId = null;
 let schedulerId = null;
 let running = false;
 
-// UI diff cache to avoid redundant DOM writes.
+// UI diff cache
 let prevChordStr = "---";
 let prevBpmStr = "--- BPM";
 let prevConfPct = -1;
@@ -121,7 +160,111 @@ let prevStrum = false;
 let prevNotesStr = "(silent)";
 let prevSessionStr = "";
 let prevEnergyTier = "";
+let prevTpIdx = -2;
+let prevTpStatus = "";
 const prevActiveKeys = new Set();
+
+function renderTeleprompterGrid() {
+  tpChartGrid.innerHTML = "";
+  tpTileElements = [];
+  let lastSec = "";
+  teleprompter.slots.forEach((slot, idx) => {
+    const tile = document.createElement("button");
+    tile.type = "button";
+    tile.className = "tp-tile";
+    const secHtml = slot.section && slot.section !== lastSec
+      ? `<span class="tp-tile-sec">${slot.section}</span>`
+      : `<span class="tp-tile-sec">&nbsp;</span>`;
+    lastSec = slot.section || lastSec;
+    tile.innerHTML = `${secHtml}<span class="tp-tile-chord">${slot.label}</span>`;
+    tile.addEventListener("click", () => {
+      const nowSec = audioCtx ? audioCtx.currentTime : performance.now() / 1000;
+      teleprompter.jumpTo(idx, nowSec);
+      updateTeleprompterVisuals(`Jumped to Bar ${idx + 1}/${teleprompter.slots.length}: [${slot.label}]`);
+    });
+    tpChartGrid.appendChild(tile);
+    tpTileElements.push(tile);
+  });
+  prevTpIdx = -2;
+  updateTeleprompterVisuals(`Loaded "${teleprompter.title}" (${teleprompter.slots.length} bars)`);
+}
+
+function updateTeleprompterVisuals(statusLine = null) {
+  const idx = teleprompter.index;
+  const slots = teleprompter.slots;
+  if (idx !== prevTpIdx) {
+    prevTpIdx = idx;
+    tpPrevChord.textContent = idx > 0 ? slots[idx - 1].label : "---";
+    tpCurrChord.textContent = idx >= 0 && idx < slots.length ? slots[idx].label : slots[0]?.label || "---";
+    tpNextChord.textContent = teleprompter.nextSlot ? teleprompter.nextSlot.label : "END";
+    tpBarCounter.textContent = `Bar ${Math.max(0, idx + 1)} / ${slots.length}`;
+
+    tpTileElements.forEach((el, i) => {
+      el.classList.toggle("active", i === idx);
+      el.classList.toggle("upcoming", i === idx + 1 || (idx < 0 && i === 0));
+      el.classList.toggle("past", idx >= 0 && i < idx);
+    });
+  }
+  const pct = Math.round((teleprompter.nextScore || 0) * 100);
+  tpNextMatchText.textContent = `${pct}%`;
+  tpNextMatchBar.style.width = `${pct}%`;
+  if (statusLine && statusLine !== prevTpStatus) {
+    tpStatusText.textContent = statusLine;
+    prevTpStatus = statusLine;
+  }
+}
+
+function loadTeleprompterChart(chartText, title = "Custom Chart", bpm = 84) {
+  const slots = parseChart(chartText);
+  if (slots.length === 0) {
+    tpStatusText.textContent = "No valid chords found — try e.g. C G Am F | C G F C";
+    return;
+  }
+  output.allNotesOff();
+  accompanist.reset(output);
+  band.reset(output);
+  teleprompter = new WebSongTeleprompter(slots, title, bpm, tpLoopToggle.checked);
+  renderTeleprompterGrid();
+}
+
+renderTeleprompterGrid();
+
+function setActiveTab(tab) {
+  if (tab === activeTab) return;
+  activeTab = tab;
+  const isJam = tab === "jam";
+  tabJam.classList.toggle("active", isJam);
+  tabJam.setAttribute("aria-selected", String(isJam));
+  tabSongSheet.classList.toggle("active", !isJam);
+  tabSongSheet.setAttribute("aria-selected", String(!isJam));
+
+  jamControls.classList.toggle("hidden", !isJam);
+  jamLiveView.classList.toggle("hidden", !isJam);
+  songSheetSetup.classList.toggle("hidden", isJam);
+  songSheetLiveView.classList.toggle("hidden", isJam);
+
+  output.allNotesOff();
+  accompanist.reset(output);
+  band.reset(output);
+  trader.reset(output);
+  looper.reset(accompanist, output);
+  if (!isJam) {
+    accompanist.style = tpStyleSelect.value;
+    band.style = tpStyleSelect.value;
+    if (analyzer) analyzer.trackingMode = "continuous";
+  } else {
+    accompanist.style = styleSelect.value;
+    band.style = styleSelect.value;
+    if (analyzer) {
+      analyzer.trackingMode = CHORD_MODES.has(trackingModeSelect.value)
+        ? trackingModeSelect.value
+        : "strum_lock";
+    }
+  }
+}
+
+tabJam.addEventListener("click", () => setActiveTab("jam"));
+tabSongSheet.addEventListener("click", () => setActiveTab("teleprompter"));
 
 function syncSessionBarVisibility() {
   const mode = trackingModeSelect.value;
@@ -152,9 +295,8 @@ async function initMidiAndAudioDevices() {
       statusText.textContent = "Web MIDI permission denied — Browser Synth is still available.";
     }
   } else {
-    statusText.textContent = "Web MIDI not supported in this browser (use Chrome/Edge for CT-S100). Browser Synth is ready.";
+    statusText.textContent = "Web MIDI not supported in this browser (use Chrome/Edge for USB keyboards). Browser Synth is ready.";
   }
-
   await refreshAudioInputs();
 }
 
@@ -253,12 +395,16 @@ async function start() {
   analyzer.noiseFloor = Number(gateSlider.value);
   analyzer.feedbackGuard = feedbackGuardToggle.checked;
   analyzer.includeSevenths = chordSetSelect.value === "extended";
-  analyzer.trackingMode = CHORD_MODES.has(trackingModeSelect.value)
-    ? trackingModeSelect.value
-    : "strum_lock";
+  analyzer.trackingMode =
+    activeTab === "teleprompter"
+      ? "continuous"
+      : CHORD_MODES.has(trackingModeSelect.value)
+        ? trackingModeSelect.value
+        : "strum_lock";
 
+  const activeStyle = activeTab === "teleprompter" ? tpStyleSelect.value : styleSelect.value;
   accompanist = new WebAccompanist(
-    styleSelect.value,
+    activeStyle,
     voiceLeadingToggle.checked,
     humanizeToggle.checked,
     sustainToggle.checked,
@@ -267,7 +413,7 @@ async function start() {
   );
   accompanist.feedbackGuard = feedbackGuardToggle.checked;
   band = new WebOneManBand(
-    styleSelect.value,
+    activeStyle,
     voiceLeadingToggle.checked,
     humanizeToggle.checked,
     sustainToggle.checked,
@@ -287,13 +433,21 @@ async function start() {
   toggleBtn.classList.add("active");
   statusText.textContent = `Listening (${audioCtx.sampleRate} Hz, raw mic + lookahead clock)...`;
 
-  // Decoupled lookahead scheduler driven by audioCtx.currentTime (hardware audio master clock).
-  // Web MIDI timestamps are converted freshly each tick from (targetAudioTime - audioCtx.currentTime).
+  // Decoupled lookahead scheduler driven by audioCtx.currentTime
   schedulerId = setInterval(() => {
     if (!running || !audioCtx) return;
     const nowSec = audioCtx.currentTime;
-    const mode = trackingModeSelect.value;
 
+    if (activeTab === "teleprompter") {
+      if (tpEnsembleSelect.value === "band") {
+        band.scheduleTick(output, nowSec);
+      } else {
+        accompanist.scheduleTick(output, nowSec);
+      }
+      return;
+    }
+
+    const mode = trackingModeSelect.value;
     if (TRADE_MODES.has(mode)) {
       const s = trader.scheduleTick(output, nowSec);
       if (s && s !== prevSessionStr) {
@@ -327,8 +481,25 @@ async function start() {
     lastTickMs = nowMs;
 
     const nowSec = audioCtx.currentTime;
-    const mode = trackingModeSelect.value;
 
+    if (activeTab === "teleprompter") {
+      analyserNode.getFloatTimeDomainData(timeBuf);
+      analyserNode.getFloatFrequencyData(freqDbBuf);
+      const useBand = tpEnsembleSelect.value === "band";
+      const lastTrig = useBand ? band.lastTriggerTime : accompanist.lastTriggerTime;
+      const rawDet = analyzer.processFrame(timeBuf, freqDbBuf, nowSec, output.activeNotes, lastTrig);
+      const { det: chartDet, status } = teleprompter.update(rawDet, nowSec);
+      if (useBand) {
+        band.update(chartDet, output, nowSec);
+      } else {
+        accompanist.update(chartDet, output, nowSec);
+      }
+      updateTeleprompterVisuals(status);
+      updateKeyboardVisuals(output.activeNotes);
+      return;
+    }
+
+    const mode = trackingModeSelect.value;
     let det;
     if (TRADE_MODES.has(mode) && trader.phase === "responding") {
       det = {
@@ -496,6 +667,7 @@ voiceSelect.addEventListener("change", () => {
   band.baseVoice = voiceSelect.value;
   output.setVoice(voiceSelect.value);
 });
+
 function formatGateLabel(val) {
   const num = Number(val);
   const tier = num <= 0.006 ? "Sensitive" : num <= 0.014 ? "Balanced" : "Strict";
@@ -503,7 +675,6 @@ function formatGateLabel(val) {
 }
 
 gateVal.textContent = formatGateLabel(gateSlider.value);
-
 gateSlider.addEventListener("input", () => {
   gateVal.textContent = formatGateLabel(gateSlider.value);
   if (analyzer) analyzer.noiseFloor = Number(gateSlider.value);
@@ -575,6 +746,52 @@ resetSessionBtn.addEventListener("click", () => {
   trader.reset(output);
   looper.reset(accompanist, output);
   syncSessionBarVisibility();
+});
+
+// Song-Sheet Teleprompter Listeners
+presetSongSelect.addEventListener("change", () => {
+  const key = presetSongSelect.value;
+  if (key === "custom") return;
+  const preset = PRESET_SONGS[key];
+  if (!preset) return;
+  chartInput.value = preset.chart;
+  tpStyleSelect.value = preset.style;
+  accompanist.style = preset.style;
+  band.style = preset.style;
+  loadTeleprompterChart(preset.chart, `${preset.title} — ${preset.artist}`, preset.bpm);
+});
+loadChartBtn.addEventListener("click", () => {
+  presetSongSelect.value = "custom";
+  loadTeleprompterChart(chartInput.value, "Custom Chart", 84);
+});
+tpEnsembleSelect.addEventListener("change", () => {
+  output.allNotesOff();
+  accompanist.reset(output);
+  band.reset(output);
+});
+tpStyleSelect.addEventListener("change", () => {
+  accompanist.style = tpStyleSelect.value;
+  band.style = tpStyleSelect.value;
+});
+tpLoopToggle.addEventListener("change", () => {
+  teleprompter.loopSong = tpLoopToggle.checked;
+});
+tpPrevBtn.addEventListener("click", () => {
+  const nowSec = audioCtx ? audioCtx.currentTime : performance.now() / 1000;
+  teleprompter.stepPrev(nowSec);
+  updateTeleprompterVisuals();
+});
+tpNextBtn.addEventListener("click", () => {
+  const nowSec = audioCtx ? audioCtx.currentTime : performance.now() / 1000;
+  teleprompter.stepNext(nowSec);
+  updateTeleprompterVisuals();
+});
+tpRestartBtn.addEventListener("click", () => {
+  const nowSec = audioCtx ? audioCtx.currentTime : performance.now() / 1000;
+  teleprompter.restart(nowSec);
+  accompanist.reset(output);
+  band.reset(output);
+  updateTeleprompterVisuals(`Restarted "${teleprompter.title}" — strum first chord to begin`);
 });
 
 initMidiAndAudioDevices();
