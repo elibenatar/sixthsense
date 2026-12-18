@@ -67,6 +67,36 @@
 
     <!-- TAB 1: FREE JAM CONTROLS -->
     <section id="jamControls" class="control-sections">
+      <div class="control-group preset-group">
+        <div class="group-header-row">
+          <div class="group-title">Quick Vibe Presets</div>
+          <span id="jamPresetBadge" class="preset-badge">Lush Strings Pad</span>
+        </div>
+        <div class="preset-grid" id="jamPresetGrid">
+          <button type="button" class="preset-btn active" data-jam-preset="lush_strings">
+            <span class="preset-name">Lush Strings Pad</span>
+            <span class="preset-sub">Easiest · No rhythm clash</span>
+          </button>
+          <button type="button" class="preset-btn" data-jam-preset="warm_ep">
+            <span class="preset-name">Warm Electric Piano</span>
+            <span class="preset-sub">Smooth Rhodes ballad</span>
+          </button>
+          <button type="button" class="preset-btn" data-jam-preset="jam_looper">
+            <span class="preset-name">4-Chord Jam Looper</span>
+            <span class="preset-sub">Steady loop · You solo</span>
+          </button>
+          <button type="button" class="preset-btn" data-jam-preset="full_band">
+            <span class="preset-name">Full Backing Band</span>
+            <span class="preset-sub">Keys + Bass + Drums</span>
+          </button>
+          <button type="button" class="preset-btn" data-jam-preset="trade_riffs">
+            <span class="preset-name">Trade Riffs</span>
+            <span class="preset-sub">Call &amp; response licks</span>
+          </button>
+        </div>
+        <p id="jamPresetHint" class="preset-hint">Strum open chords at any pace — warm sustained strings float underneath with zero tempo clash. Tweak any knob below to customize.</p>
+      </div>
+
       <div class="control-group">
         <div class="group-title">Musical Controls</div>
         <div class="controls-grid">
@@ -95,8 +125,8 @@
           <label class="field">
             <span>Piano Style</span>
             <select id="styleSelect">
-              <option value="ballad" selected>Ballad</option>
-              <option value="sustained">Sustained (Pad / Organ)</option>
+              <option value="ballad">Ballad</option>
+              <option value="sustained" selected>Sustained (Pad / Organ)</option>
               <option value="arpeggio">Arpeggio (Rolling)</option>
               <option value="bass">Bass (Root–5th)</option>
               <option value="reggae_skank">Reggae Skank (Off-Beat)</option>
@@ -110,11 +140,11 @@
             <span>Voice</span>
             <select id="voiceSelect">
               <option value="keep">Keep Keyboard Voice (No PC)</option>
-              <option value="0" selected>Acoustic Piano</option>
+              <option value="0">Acoustic Piano</option>
               <option value="1">Bright Piano</option>
               <option value="4">Electric Piano</option>
               <option value="16">Organ</option>
-              <option value="48">Strings</option>
+              <option value="48" selected>Strings</option>
               <option value="88">Warm Pad</option>
             </select>
           </label>
@@ -129,8 +159,11 @@
         </div>
       </div>
 
-      <div class="control-group">
-        <div class="group-title">Tracking &amp; Audio Tuning</div>
+      <details id="tuningDetails" class="control-group collapsible-group" open>
+        <summary class="group-summary">
+          <span class="group-title">Tracking &amp; Audio Tuning</span>
+          <span id="tuningSummary" class="tuning-summary">Gate 0.004 · Feedback Guard ON · Sustain ON</span>
+        </summary>
         <div class="controls-grid">
           <label class="field">
             <span>Mic Noise Gate (<span id="gateVal">Sensitive · 0.004</span>)</span>
@@ -189,11 +222,32 @@
             </span>
           </label>
         </div>
-      </div>
+      </details>
     </section>
 
     <!-- TAB 2: SONG-SHEET TELEPROMPTER SETUP -->
     <section id="songSheetSetup" class="control-sections hidden">
+      <div class="control-group preset-group">
+        <div class="group-header-row">
+          <div class="group-title">Quick Teleprompter Vibes</div>
+          <span id="tpPresetBadge" class="preset-badge">Lush Strings</span>
+        </div>
+        <div class="preset-grid preset-grid-3" id="tpPresetGrid">
+          <button type="button" class="preset-btn active" data-tp-preset="tp_strings">
+            <span class="preset-name">Lush Strings</span>
+            <span class="preset-sub">Solo Sustained · Easiest</span>
+          </button>
+          <button type="button" class="preset-btn" data-tp-preset="tp_ballad">
+            <span class="preset-name">Piano Ballad</span>
+            <span class="preset-sub">Warm Electric Piano</span>
+          </button>
+          <button type="button" class="preset-btn" data-tp-preset="tp_band">
+            <span class="preset-name">Full Backing Band</span>
+            <span class="preset-sub">Keys + Bass + Drums</span>
+          </button>
+        </div>
+      </div>
+
       <div class="control-group">
         <div class="group-title">Song-Sheet Setup (No Wrong Chords Ever)</div>
         <div class="controls-grid">
@@ -221,14 +275,27 @@
           <label class="field">
             <span>Style</span>
             <select id="tpStyleSelect">
-              <option value="ballad" selected>Ballad</option>
-              <option value="sustained">Sustained (Pad / Organ)</option>
+              <option value="ballad">Ballad</option>
+              <option value="sustained" selected>Sustained (Pad / Organ)</option>
               <option value="arpeggio">Arpeggio (Rolling)</option>
               <option value="bass">Bass (Root–5th)</option>
               <option value="reggae_skank">Reggae Skank (Off-Beat)</option>
               <option value="blues_shuffle">Blues Shuffle (Boogie)</option>
               <option value="alberti">Alberti / Pop Roll</option>
               <option value="coldplay_pulse">Coldplay Pulse (8ths)</option>
+            </select>
+          </label>
+
+          <label class="field">
+            <span>Voice</span>
+            <select id="tpVoiceSelect">
+              <option value="keep">Keep Keyboard Voice (No PC)</option>
+              <option value="0">Acoustic Piano</option>
+              <option value="1">Bright Piano</option>
+              <option value="4">Electric Piano</option>
+              <option value="16">Organ</option>
+              <option value="48" selected>Strings</option>
+              <option value="88">Warm Pad</option>
             </select>
           </label>
 

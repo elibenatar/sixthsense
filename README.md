@@ -47,7 +47,8 @@ flowchart LR
 
 ## Features
 
-* **Two Dedicated Views (Top Tab Bar):** Switch cleanly between **🎸 Free Jam** (real-time open chord detection, One Man Band, Trade Riffs, 4-Chord Looper) and **📜 Song-Sheet Teleprompter** (a distraction-free bar-by-bar music-stand view that tracks your position through a loaded chord chart and never plays a wrong chord).
+* **Two Dedicated Views (Top Tab Bar):** Switch cleanly between **Free Jam** (real-time open chord detection, One Man Band, Trade Riffs, 4-Chord Looper) and **Song-Sheet Teleprompter** (a distraction-free bar-by-bar music-stand view that tracks your position through a loaded chord chart and never plays a wrong chord).
+* **Reactive One-Click Vibe Presets:** Pick from 5 curated Free Jam vibes (*Lush Strings Pad*, *Warm Electric Piano*, *4-Chord Jam Looper*, *Full Backing Band*, *Trade Riffs*) or 3 Teleprompter quick-vibes (*Lush Strings*, *Piano Ballad*, *Full Backing Band*)—all existing dropdowns and toggles update reactively in real time (and flip cleanly to `Custom` whenever you tweak any knob manually).
 * **Any USB-MIDI Keyboard + Built-In Synth:** Enumerates all connected Web MIDI ports with selectable **MIDI Channel (1–16)** and **Keep Keyboard Voice** support, or plays directly through your speakers/headphones using the built-in **Browser Synth**.
 * **Raw Low-Latency Audio Pipeline:** Disables browser voice filtering (`echoCancellation`, `noiseSuppression`, `autoGainControl`) and runs a `4096`-sample FFT with dB noise-floor rejection, parabolic peak picking, bass-root weighting, and frame-rate-independent smoothing (smooth on both 60 Hz laptops and 120 Hz phones).
 * **Smooth Voice Leading:** Automatically picks the closest chord inversion around Middle C–E5 for natural piano transitions (toggleable on/off).

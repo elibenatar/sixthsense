@@ -56,10 +56,19 @@ const levelBar = document.getElementById("levelBar");
 const notesDisplay = document.getElementById("notesDisplay");
 const chromaGrid = document.getElementById("chromaGrid");
 
+// Vibe Presets & Tuning Summary
+const jamPresetGrid = document.getElementById("jamPresetGrid");
+const jamPresetBadge = document.getElementById("jamPresetBadge");
+const jamPresetHint = document.getElementById("jamPresetHint");
+const tuningSummary = document.getElementById("tuningSummary");
+const tpPresetGrid = document.getElementById("tpPresetGrid");
+const tpPresetBadge = document.getElementById("tpPresetBadge");
+
 // Song-Sheet Teleprompter Controls & Readouts
 const presetSongSelect = document.getElementById("presetSongSelect");
 const tpEnsembleSelect = document.getElementById("tpEnsembleSelect");
 const tpStyleSelect = document.getElementById("tpStyleSelect");
+const tpVoiceSelect = document.getElementById("tpVoiceSelect");
 const tpLoopToggle = document.getElementById("tpLoopToggle");
 const chartInput = document.getElementById("chartInput");
 const loadChartBtn = document.getElementById("loadChartBtn");
@@ -251,10 +260,16 @@ function setActiveTab(tab) {
   if (!isJam) {
     accompanist.style = tpStyleSelect.value;
     band.style = tpStyleSelect.value;
+    accompanist.baseVoice = tpVoiceSelect.value;
+    band.baseVoice = tpVoiceSelect.value;
+    output.setVoice(tpVoiceSelect.value);
     if (analyzer) analyzer.trackingMode = "continuous";
   } else {
     accompanist.style = styleSelect.value;
     band.style = styleSelect.value;
+    accompanist.baseVoice = voiceSelect.value;
+    band.baseVoice = voiceSelect.value;
+    output.setVoice(voiceSelect.value);
     if (analyzer) {
       analyzer.trackingMode = CHORD_MODES.has(trackingModeSelect.value)
         ? trackingModeSelect.value
@@ -339,13 +354,14 @@ function refreshMidiOutputs() {
 
 function applyMidiSelection() {
   output.setChannel(Number(channelSelect.value));
+  const activeVoice = activeTab === "teleprompter" ? tpVoiceSelect.value : voiceSelect.value;
   if (!midiAccess || midiSelect.value === "synth") {
     output.setMidiPort(null);
     return;
   }
   const port = midiAccess.outputs.get(midiSelect.value) || null;
   output.setMidiPort(port);
-  output.setVoice(voiceSelect.value);
+  output.setVoice(activeVoice);
 }
 
 function updateKeyboardVisuals(activeNotes) {
@@ -403,13 +419,14 @@ async function start() {
         : "strum_lock";
 
   const activeStyle = activeTab === "teleprompter" ? tpStyleSelect.value : styleSelect.value;
+  const activeVoice = activeTab === "teleprompter" ? tpVoiceSelect.value : voiceSelect.value;
   accompanist = new WebAccompanist(
     activeStyle,
     voiceLeadingToggle.checked,
     humanizeToggle.checked,
     sustainToggle.checked,
     dynamicEnergyToggle.checked,
-    voiceSelect.value
+    activeVoice
   );
   accompanist.feedbackGuard = feedbackGuardToggle.checked;
   band = new WebOneManBand(
@@ -418,7 +435,7 @@ async function start() {
     humanizeToggle.checked,
     sustainToggle.checked,
     dynamicEnergyToggle.checked,
-    voiceSelect.value
+    activeVoice
   );
   band.feedbackGuard = feedbackGuardToggle.checked;
   trader = new WebRiffTrader(TRADE_MODES.has(trackingModeSelect.value) ? trackingModeSelect.value : "trade_mirror");
@@ -653,19 +670,240 @@ toggleBtn.addEventListener("click", () => {
   }
 });
 
+const JAM_PRESETS = {
+  lush_strings: {
+    label: "Lush Strings Pad",
+    hint: "Strum open chords at any pace — warm sustained strings float underneath with zero tempo clash. Tweak any knob below to customize.",
+    mode: "strum_lock",
+    style: "sustained",
+    voice: "48",
+    chordSet: "basic",
+    voiceLeading: true,
+    humanize: true,
+    sustain: true,
+    dynamicEnergy: false,
+  },
+  warm_ep: {
+    label: "Warm Electric Piano",
+    hint: "Gentle Rhodes chord pulses that breathe smoothly with your strumming. Great for slow pop, folk, and acoustic ballads.",
+    mode: "strum_lock",
+    style: "ballad",
+    voice: "4",
+    chordSet: "basic",
+    voiceLeading: true,
+    humanize: true,
+    sustain: true,
+    dynamicEnergy: false,
+  },
+  jam_looper: {
+    label: "4-Chord Jam Looper",
+    hint: "Strum 4 chords once (e.g. Em -> C -> G -> D), then click Lock Loop Now — the piano keeps rock-solid time while you solo freely!",
+    mode: "teach_loop",
+    style: "ballad",
+    voice: "0",
+    chordSet: "basic",
+    voiceLeading: true,
+    humanize: true,
+    sustain: true,
+    dynamicEnergy: false,
+  },
+  full_band: {
+    label: "Full Backing Band",
+    hint: "Keys (Ch 1), Acoustic Bass (Ch 2), and Drums (Ch 10) synced to your guitar — keep a steady 4/4 strum so the groove locks in.",
+    mode: "one_man_band",
+    style: "coldplay_pulse",
+    voice: "0",
+    chordSet: "basic",
+    voiceLeading: true,
+    humanize: true,
+    sustain: true,
+    dynamicEnergy: false,
+  },
+  trade_riffs: {
+    label: "Trade Riffs",
+    hint: "Play a short single-note guitar lick (3–6 notes), then pause ~0.5s — the keyboard answers back in your key!",
+    mode: "trade_answer",
+    style: "ballad",
+    voice: "4",
+    chordSet: "basic",
+    voiceLeading: true,
+    humanize: true,
+    sustain: true,
+    dynamicEnergy: false,
+  },
+};
+
+const TP_PRESETS = {
+  tp_strings: { label: "Lush Strings", ensemble: "piano", style: "sustained", voice: "48" },
+  tp_ballad: { label: "Piano Ballad", ensemble: "piano", style: "ballad", voice: "4" },
+  tp_band: { label: "Full Backing Band", ensemble: "band", style: "ballad", voice: "0" },
+};
+
+function updateTuningSummary() {
+  if (!tuningSummary) return;
+  const parts = [`Gate ${Number(gateSlider.value).toFixed(3)}`];
+  parts.push(`Feedback ${feedbackGuardToggle.checked ? "ON" : "OFF"}`);
+  parts.push(`Sustain ${sustainToggle.checked ? "ON" : "OFF"}`);
+  if (dynamicEnergyToggle.checked) parts.push("Dyn Energy ON");
+  tuningSummary.textContent = parts.join(" · ");
+}
+
+function syncJamPresetIndicator() {
+  let matchedKey = null;
+  for (const [key, p] of Object.entries(JAM_PRESETS)) {
+    if (
+      trackingModeSelect.value === p.mode &&
+      styleSelect.value === p.style &&
+      voiceSelect.value === p.voice &&
+      chordSetSelect.value === p.chordSet &&
+      voiceLeadingToggle.checked === p.voiceLeading &&
+      humanizeToggle.checked === p.humanize &&
+      sustainToggle.checked === p.sustain &&
+      dynamicEnergyToggle.checked === p.dynamicEnergy
+    ) {
+      matchedKey = key;
+      break;
+    }
+  }
+  jamPresetGrid.querySelectorAll("[data-jam-preset]").forEach((btn) => {
+    btn.classList.toggle("active", btn.dataset.jamPreset === matchedKey);
+  });
+  if (matchedKey) {
+    const preset = JAM_PRESETS[matchedKey];
+    jamPresetBadge.textContent = preset.label;
+    jamPresetBadge.classList.remove("custom");
+    jamPresetHint.textContent = preset.hint;
+  } else {
+    jamPresetBadge.textContent = "Custom";
+    jamPresetBadge.classList.add("custom");
+    jamPresetHint.textContent = "Custom setup — click any Vibe Preset above to snap back to a tuned combination.";
+  }
+}
+
+function applyJamPreset(key) {
+  const p = JAM_PRESETS[key];
+  if (!p) return;
+
+  trackingModeSelect.value = p.mode;
+  styleSelect.value = p.style;
+  voiceSelect.value = p.voice;
+  chordSetSelect.value = p.chordSet;
+  voiceLeadingToggle.checked = p.voiceLeading;
+  humanizeToggle.checked = p.humanize;
+  sustainToggle.checked = p.sustain;
+  dynamicEnergyToggle.checked = p.dynamicEnergy;
+
+  // Apply cleanly to live engine & toggle labels without touching hardware/mic/feedback guard.
+  output.allNotesOff();
+  accompanist.reset(output);
+  band.reset(output);
+  trader.reset(output);
+  looper.reset(accompanist, output);
+
+  accompanist.style = p.style;
+  band.style = p.style;
+  accompanist.baseVoice = p.voice;
+  band.baseVoice = p.voice;
+  accompanist.voiceLeading = p.voiceLeading;
+  band.voiceLeading = p.voiceLeading;
+  accompanist.humanize = p.humanize;
+  band.humanize = p.humanize;
+  accompanist.sustainPedal = p.sustain;
+  band.sustainPedal = p.sustain;
+  accompanist.dynamicEnergy = p.dynamicEnergy;
+  band.dynamicEnergy = p.dynamicEnergy;
+
+  if (!p.sustain) output.setSustain(false, 0);
+  if (activeTab === "jam") output.setVoice(p.voice);
+
+  if (analyzer) {
+    analyzer.includeSevenths = p.chordSet === "extended";
+    if (activeTab === "jam") {
+      analyzer.trackingMode = CHORD_MODES.has(p.mode) ? p.mode : "strum_lock";
+    }
+  }
+  if (TRADE_MODES.has(p.mode)) trader.mode = p.mode;
+
+  voiceLeadingLabel.textContent = p.voiceLeading ? "On (closest chord shapes)" : "Off (root position)";
+  humanizeLabel.textContent = p.humanize ? "On (natural micro-roll & touch)" : "Off (exact grid & flat velocity)";
+  sustainLabel.textContent = p.sustain ? "On (clears cleanly per chord)" : "Off (dry piano notes)";
+  dynamicEnergyLabel.textContent = p.dynamicEnergy ? "On (Soft Verse -> Loud Chorus)" : "Off (fixed style)";
+  prevEnergyTier = "";
+  if (!p.dynamicEnergy) energyBadge.className = "energy-badge hidden";
+
+  syncSessionBarVisibility();
+  updateTuningSummary();
+  syncJamPresetIndicator();
+}
+
+function syncTpPresetIndicator() {
+  let matchedKey = null;
+  for (const [key, p] of Object.entries(TP_PRESETS)) {
+    if (
+      tpEnsembleSelect.value === p.ensemble &&
+      tpStyleSelect.value === p.style &&
+      tpVoiceSelect.value === p.voice
+    ) {
+      matchedKey = key;
+      break;
+    }
+  }
+  tpPresetGrid.querySelectorAll("[data-tp-preset]").forEach((btn) => {
+    btn.classList.toggle("active", btn.dataset.tpPreset === matchedKey);
+  });
+  if (matchedKey) {
+    tpPresetBadge.textContent = TP_PRESETS[matchedKey].label;
+    tpPresetBadge.classList.remove("custom");
+  } else {
+    tpPresetBadge.textContent = "Custom";
+    tpPresetBadge.classList.add("custom");
+  }
+}
+
+function applyTpPreset(key) {
+  const p = TP_PRESETS[key];
+  if (!p) return;
+  tpEnsembleSelect.value = p.ensemble;
+  tpStyleSelect.value = p.style;
+  tpVoiceSelect.value = p.voice;
+
+  output.allNotesOff();
+  accompanist.reset(output);
+  band.reset(output);
+  if (activeTab === "teleprompter") {
+    accompanist.style = p.style;
+    band.style = p.style;
+    accompanist.baseVoice = p.voice;
+    band.baseVoice = p.voice;
+    output.setVoice(p.voice);
+  }
+  syncTpPresetIndicator();
+}
+
+jamPresetGrid.addEventListener("click", (e) => {
+  const btn = e.target.closest("[data-jam-preset]");
+  if (btn) applyJamPreset(btn.dataset.jamPreset);
+});
+tpPresetGrid.addEventListener("click", (e) => {
+  const btn = e.target.closest("[data-tp-preset]");
+  if (btn) applyTpPreset(btn.dataset.tpPreset);
+});
+
 midiSelect.addEventListener("change", applyMidiSelection);
 channelSelect.addEventListener("change", () => {
   output.setChannel(Number(channelSelect.value));
-  output.setVoice(voiceSelect.value);
+  output.setVoice(activeTab === "teleprompter" ? tpVoiceSelect.value : voiceSelect.value);
 });
 styleSelect.addEventListener("change", () => {
   accompanist.style = styleSelect.value;
   band.style = styleSelect.value;
+  syncJamPresetIndicator();
 });
 voiceSelect.addEventListener("change", () => {
   accompanist.baseVoice = voiceSelect.value;
   band.baseVoice = voiceSelect.value;
   output.setVoice(voiceSelect.value);
+  syncJamPresetIndicator();
 });
 
 function formatGateLabel(val) {
@@ -678,9 +916,11 @@ gateVal.textContent = formatGateLabel(gateSlider.value);
 gateSlider.addEventListener("input", () => {
   gateVal.textContent = formatGateLabel(gateSlider.value);
   if (analyzer) analyzer.noiseFloor = Number(gateSlider.value);
+  updateTuningSummary();
 });
 chordSetSelect.addEventListener("change", () => {
   if (analyzer) analyzer.includeSevenths = chordSetSelect.value === "extended";
+  syncJamPresetIndicator();
 });
 trackingModeSelect.addEventListener("change", () => {
   const mode = trackingModeSelect.value;
@@ -694,18 +934,21 @@ trackingModeSelect.addEventListener("change", () => {
   }
   if (TRADE_MODES.has(mode)) trader.mode = mode;
   syncSessionBarVisibility();
+  syncJamPresetIndicator();
 });
 voiceLeadingToggle.addEventListener("change", () => {
   const on = voiceLeadingToggle.checked;
   voiceLeadingLabel.textContent = on ? "On (closest chord shapes)" : "Off (root position)";
   accompanist.voiceLeading = on;
   band.voiceLeading = on;
+  syncJamPresetIndicator();
 });
 humanizeToggle.addEventListener("change", () => {
   const on = humanizeToggle.checked;
   humanizeLabel.textContent = on ? "On (natural micro-roll & touch)" : "Off (exact grid & flat velocity)";
   accompanist.humanize = on;
   band.humanize = on;
+  syncJamPresetIndicator();
 });
 sustainToggle.addEventListener("change", () => {
   const on = sustainToggle.checked;
@@ -713,6 +956,8 @@ sustainToggle.addEventListener("change", () => {
   accompanist.sustainPedal = on;
   band.sustainPedal = on;
   if (!on) output.setSustain(false, 0);
+  updateTuningSummary();
+  syncJamPresetIndicator();
 });
 dynamicEnergyToggle.addEventListener("change", () => {
   const on = dynamicEnergyToggle.checked;
@@ -724,6 +969,8 @@ dynamicEnergyToggle.addEventListener("change", () => {
     energyBadge.className = "energy-badge hidden";
     output.setVoice(voiceSelect.value);
   }
+  updateTuningSummary();
+  syncJamPresetIndicator();
 });
 feedbackGuardToggle.addEventListener("change", () => {
   const on = feedbackGuardToggle.checked;
@@ -733,6 +980,7 @@ feedbackGuardToggle.addEventListener("change", () => {
   if (analyzer) analyzer.feedbackGuard = on;
   accompanist.feedbackGuard = on;
   band.feedbackGuard = on;
+  updateTuningSummary();
 });
 lockLoopBtn.addEventListener("click", () => {
   const nowSec = audioCtx ? audioCtx.currentTime : performance.now() / 1000;
@@ -755,9 +1003,6 @@ presetSongSelect.addEventListener("change", () => {
   const preset = PRESET_SONGS[key];
   if (!preset) return;
   chartInput.value = preset.chart;
-  tpStyleSelect.value = preset.style;
-  accompanist.style = preset.style;
-  band.style = preset.style;
   loadTeleprompterChart(preset.chart, `${preset.title} — ${preset.artist}`, preset.bpm);
 });
 loadChartBtn.addEventListener("click", () => {
@@ -768,10 +1013,18 @@ tpEnsembleSelect.addEventListener("change", () => {
   output.allNotesOff();
   accompanist.reset(output);
   band.reset(output);
+  syncTpPresetIndicator();
 });
 tpStyleSelect.addEventListener("change", () => {
   accompanist.style = tpStyleSelect.value;
   band.style = tpStyleSelect.value;
+  syncTpPresetIndicator();
+});
+tpVoiceSelect.addEventListener("change", () => {
+  accompanist.baseVoice = tpVoiceSelect.value;
+  band.baseVoice = tpVoiceSelect.value;
+  if (activeTab === "teleprompter") output.setVoice(tpVoiceSelect.value);
+  syncTpPresetIndicator();
 });
 tpLoopToggle.addEventListener("change", () => {
   teleprompter.loopSong = tpLoopToggle.checked;
@@ -794,4 +1047,7 @@ tpRestartBtn.addEventListener("click", () => {
   updateTeleprompterVisuals(`Restarted "${teleprompter.title}" — strum first chord to begin`);
 });
 
+updateTuningSummary();
+syncJamPresetIndicator();
+syncTpPresetIndicator();
 initMidiAndAudioDevices();
