@@ -362,23 +362,33 @@ def render_ai_studio(
             )
         )
     else:
-        left.add_row(Text("AI Studio Status", style="bold magenta"))
-        left.add_row(Text("  IDLE — Ready for MCP / AI commands  ", style="bold white"))
         if seq_status.title and seq_status.total_beats > 0:
             progress = max(0.0, min(1.0, getattr(seq_status, "progress", 0.0)))
             pct = int(round(progress * 100))
             beat_sec = 60.0 / max(40.0, seq_status.bpm)
             elapsed_sec = getattr(seq_status, "elapsed_sec", seq_status.current_beat * beat_sec)
             total_sec = getattr(seq_status, "total_sec", seq_status.total_beats * beat_sec)
-            state_lbl = "Completed" if pct >= 100 else "Stopped"
+            total_bars = max(1, int(round(seq_status.total_beats / 4.0)))
+            curr_bar = min(total_bars, int(seq_status.current_beat // 4.0) + 1)
+            loop_tag = " · LOOP" if seq_status.loop else ""
+            left.add_row(Text(f"AI Studio (READY{loop_tag})", style="bold magenta"))
+            left.add_row(Text(f"  {seq_status.title}  ", style="bold bright_cyan"))
             left.add_row(
                 Text.assemble(
-                    (f"{_fmt_mmss(elapsed_sec)} ", "dim"),
+                    (f"{_fmt_mmss(elapsed_sec)} ", "bold white"),
                     _meter_bar(progress, width=30, filled_style="cyan"),
-                    (f" {_fmt_mmss(total_sec)}  ({state_lbl}: {seq_status.title})", "dim"),
+                    (f" {_fmt_mmss(total_sec)}  ({pct}%)", "bold white"),
+                )
+            )
+            left.add_row(
+                Text(
+                    f"Bar {curr_bar}/{total_bars} · Beat {seq_status.current_beat:.1f}/{seq_status.total_beats:.1f} · {seq_status.bpm:.0f} BPM",
+                    style="dim",
                 )
             )
         else:
+            left.add_row(Text("AI Studio Status", style="bold magenta"))
+            left.add_row(Text("  IDLE — Ready for MCP / AI commands  ", style="bold white"))
             left.add_row(Text("Ask your AI to play a song, loop a band, or listen to your guitar!", style="dim"))
 
     right = Table.grid(padding=(0, 1))
