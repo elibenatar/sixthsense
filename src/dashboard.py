@@ -311,10 +311,9 @@ def render_ai_studio(
     active_notes: set[int],
     audio_name: str,
     midi_name: str,
-    style: str,
     voice: str,
     channel: int = 1,
-    gate: float = 0.004,
+    has_loaded_track: bool = False,
     bridge_url: str | None = None,
     last_ai_command: str = "",
     listen_remaining: float = 0.0,
@@ -403,27 +402,31 @@ def render_ai_studio(
     info.add_row(Text("AI Studio Controls (press key to toggle / cycle)", style="bold white"))
 
     short_midi = midi_name if len(midi_name) <= 18 else midi_name[:17] + "…"
+    play_label = "Stop AI" if seq_status.playing else "Play / Replay"
+    play_desc = (
+        "Silence & halt playback"
+        if seq_status.playing
+        else ("Replay loaded track" if has_loaded_track else "(No track loaded yet)")
+    )
+    play_style = "bold yellow" if seq_status.playing else ("bold bright_green" if has_loaded_track else "dim")
+
     keys = Table.grid(expand=True, padding=(0, 2))
     keys.add_column(ratio=1)
     keys.add_column(ratio=1)
     keys.add_row(
-        _control_cell("Space", "Stop AI", "Silence & halt playback", "bold yellow"),
-        _control_cell("P", "MIDI Port", short_midi, "white"),
-    )
-    keys.add_row(
-        _control_cell("S", "Style", style, "white"),
-        _control_cell("C", "Channel", f"Ch {channel}", "white"),
+        _control_cell("Space", play_label, play_desc, play_style),
+        _control_cell("L", "Loop Track", "ON" if seq_status.loop else "OFF", "green" if seq_status.loop else "dim"),
     )
     keys.add_row(
         _control_cell("V", "Voice", voice, "white"),
-        _control_cell("G", "Mic Gate", f"{gate:.3f}", "white"),
+        _control_cell("P", "MIDI Port", short_midi, "white"),
     )
     keys.add_row(
+        _control_cell("C", "Channel", f"Ch {channel}", "white"),
         _control_cell("T", "Teleprompter", "Open Song-Sheet", "bold bright_cyan"),
-        _control_cell("I", "Free Jam", "Exit AI Studio", "bold bright_white"),
     )
     keys.add_row(
-        _control_cell("R", "Reset", "All Notes Off", "dim"),
+        _control_cell("I", "Free Jam", "Exit AI Studio", "bold bright_white"),
         _control_cell("Q", "Quit", "Exit cleanly", "dim"),
     )
 

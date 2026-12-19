@@ -132,7 +132,7 @@ python -m src.main --wav path\to\guitar.wav --dry-run
 Press single keys anytime in the terminal (or double-clicked `sixthsense.exe`) without restarting:
 * **Free Jam:** `[T]` Open Teleprompter · `[I]` Open AI Studio · `[M]` Mode · `[S]` Style · `[V]` Voice · `[C]` MIDI Channel · `[P]` MIDI Port · `[G]` Mic Gate · `[E]` Dynamic Energy · `[F]` Feedback Guard · `[L]` Voice Leading · `[H]` Humanize · `[U]` Sustain CC64 · `[7]` +7ths · `[K]` Lock Loop · `[R]` Reset · `[Q]` Quit
 * **Song-Sheet Teleprompter:** `[T]` Back to Free Jam · `[I]` Open AI Studio · `[A]` Cycle Song Presets · `[W]` Write/Paste Custom Chart · `[N]` Next Bar · `[B]` Prev Bar · `[O]` Solo Piano / One Man Band · `[X]` Loop Song · `[S]` Style · `[V]` Voice · `[P]` MIDI Port · `[C]` Channel · `[G]` Mic Gate · `[E]` Dynamic Energy · `[F]` Feedback Guard · `[L]` Voice Leading · `[H]` Humanize · `[U]` Sustain CC64 · `[R]` Restart Song · `[Q]` Quit
-* **AI Studio (MCP):** `[Space]` Stop AI Playback · `[T]` Teleprompter · `[I]` Back to Free Jam · `[P]` MIDI Port · `[C]` Channel · `[V]` Voice · `[S]` Style · `[G]` Mic Gate · `[R]` Reset · `[Q]` Quit
+* **AI Studio (MCP):** `[Space]` Play/Replay or Stop AI · `[L]` Loop Track · `[V]` Voice · `[P]` MIDI Port · `[C]` Channel · `[T]` Teleprompter · `[I]` Back to Free Jam · `[Q]` Quit
 
 ---
 

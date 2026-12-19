@@ -722,14 +722,29 @@ class TestSixthSense(unittest.TestCase):
                     midi.active_notes,
                     "Mic",
                     midi.port_name,
-                    ctrl.style,
                     ctrl.voice,
+                    channel=ctrl.channel + 1,
+                    has_loaded_track=ctrl.sequencer.has_last_playback,
                     bridge_url=bridge.url,
                     last_ai_command=ctrl.last_ai_command,
                 )
                 self.assertIsNotNone(panel)
 
-                # 3. POST /stop halts AI sequencer.
+                # 3. [Space] stops AI playback, [Space] again replays last loaded track without re-prompting!
+                ctrl.handle_key(" ", now=1.5)
+                self.assertFalse(ctrl.sequencer.is_playing)
+                self.assertTrue(ctrl.sequencer.has_last_playback)
+                ctrl.handle_key(" ", now=1.6)
+                self.assertTrue(ctrl.sequencer.is_playing)
+
+                # [L] toggles loop ON/OFF inside AI Studio; hidden keys like [S] do nothing.
+                prev_style = ctrl.style
+                ctrl.handle_key("s", now=1.65)
+                self.assertEqual(ctrl.style, prev_style)
+                ctrl.handle_key("l", now=1.7)
+                self.assertTrue(ctrl.sequencer.status().loop)
+
+                # POST /stop halts AI sequencer.
                 res_stop = post("stop", {})
                 self.assertTrue(res_stop["ok"])
                 self.assertFalse(ctrl.sequencer.is_playing)

@@ -84,11 +84,50 @@ class BackgroundSequencer:
         self._total_beats: float = 0.0
         self._current_chord: str | None = None
         self._pass_start: float | None = None
+        self._last_playback: tuple[str, dict[str, Any]] | None = None
 
     @property
     def is_playing(self) -> bool:
         with self._lock:
             return self._playing
+
+    @property
+    def has_last_playback(self) -> bool:
+        with self._lock:
+            return self._last_playback is not None
+
+    def toggle_loop(self) -> bool:
+        """Toggle looping on the active or last-loaded AI playback."""
+        with self._lock:
+            self._loop = not self._loop
+            if self._last_playback is not None:
+                kind, kwargs = self._last_playback
+                if kind in ("progression", "arrangement"):
+                    kwargs["loop"] = self._loop
+            return self._loop
+
+    def set_replay_voice(self, voice: str | None) -> None:
+        """Update the voice used when the user replays the last loaded AI arrangement."""
+        with self._lock:
+            if self._last_playback is not None:
+                _, kwargs = self._last_playback
+                kwargs["voice"] = voice
+
+    def replay_last(self) -> dict[str, Any] | None:
+        """Replay the last loaded AI chord, progression, or arrangement without re-prompting."""
+        with self._lock:
+            if self._last_playback is None:
+                return None
+            kind, saved = self._last_playback
+            kwargs = dict(saved)
+
+        if kind == "chord":
+            return self.play_chord(**kwargs)
+        if kind == "progression":
+            return self.play_progression(**kwargs)
+        if kind == "arrangement":
+            return self.play_arrangement(**kwargs)
+        return None
 
     def status(self) -> SequencerStatus:
         with self._lock:
@@ -227,6 +266,19 @@ class BackgroundSequencer:
                 self.midi.set_sustain(False)
             self.midi.release_active_notes()
 
+        with self._lock:
+            self._last_playback = (
+                "chord",
+                {
+                    "chord": chord,
+                    "duration_beats": dur_beats,
+                    "bpm": bpm_val,
+                    "voice": voice,
+                    "velocity": velocity,
+                    "sustain": sustain,
+                    "blocking": False,
+                },
+            )
         self._start_worker(runner, kind="chord", title=f"Chord: {label}", bpm=bpm_val, loop=False, total_beats=dur_beats)
         if blocking and self._thread is not None:
             self._thread.join(timeout=(dur_beats * 60.0 / bpm_val) + 1.0)
@@ -321,10 +373,28 @@ class BackgroundSequencer:
                         next_t = min(slot_end, now + tick_sec)
                         if not self._sleep_until(next_t, stop_ev):
                             break
-                if not loop:
+                if not self._loop:
                     break
             engine.reset(self.midi)
 
+        with self._lock:
+            self._last_playback = (
+                "progression",
+                {
+                    "chords": chords,
+                    "bpm": bpm_val,
+                    "style": safe_style,
+                    "bars_per_chord": bpc,
+                    "one_man_band": one_man_band,
+                    "voice": voice,
+                    "loop": loop,
+                    "title": title,
+                    "voice_leading": voice_leading,
+                    "humanize": humanize,
+                    "sustain_pedal": sustain_pedal,
+                    "wait": False,
+                },
+            )
         self._start_worker(
             runner,
             kind="progression",
@@ -440,10 +510,24 @@ class BackgroundSequencer:
                     elif etype == "sus":
                         self.midi.set_sustain(bool(a), channel=ch_idx)
 
-                if not loop:
+                if not self._loop:
                     break
             self.midi.all_notes_off()
 
+        with self._lock:
+            self._last_playback = (
+                "arrangement",
+                {
+                    "notes": [dict(n) for n in notes],
+                    "bpm": bpm_val,
+                    "title": title,
+                    "loop": loop,
+                    "voice": voice,
+                    "channel_voices": dict(channel_voices) if channel_voices else None,
+                    "sustain_events": [dict(e) for e in sustain_events] if sustain_events else None,
+                    "wait": False,
+                },
+            )
         self._start_worker(
             runner,
             kind="arrangement",

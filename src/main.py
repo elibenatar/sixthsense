@@ -473,9 +473,15 @@ class LiveControlState:
             return
 
         if k == " ":
-            if self.view == "ai_studio" or self.sequencer.is_playing:
+            if self.sequencer.is_playing:
                 self.reset_outputs()
                 self.set_notice("AI playback stopped", now)
+            elif self.view == "ai_studio":
+                if self.sequencer.has_last_playback:
+                    self.sequencer.replay_last()
+                    self.set_notice(f"Replaying -> {self.sequencer.status().title}", now)
+                else:
+                    self.set_notice("No AI arrangement loaded yet", now)
             return
 
         if k == "i":
@@ -496,6 +502,38 @@ class LiveControlState:
                 self.set_notice(f"Teleprompter -> {self.teleprompter.title}", now)
             else:
                 self.set_notice(f"Free Jam -> {self.mode}", now)
+            return
+
+        # AI Studio shortcuts: only active, meaningful controls (Play/Stop via Space handled above).
+        if self.view == "ai_studio":
+            if k == "l":
+                loop_on = self.sequencer.toggle_loop()
+                self.set_notice(f"AI Loop -> {'ON' if loop_on else 'OFF'}", now)
+                return
+            if k == "v":
+                self.voice_idx = (self.voice_idx + 1) % len(VOICE_KEYS)
+                self.accompanist.base_voice = self.voice
+                self.band.base_voice = self.voice
+                self.midi.set_voice(self.voice)
+                self.sequencer.set_replay_voice(self.voice)
+                self.set_notice(f"Voice -> {self.voice}", now)
+                return
+            if k == "c":
+                self.channel = (self.channel + 1) % 16
+                self.midi.set_channel(self.channel)
+                self.midi.set_voice(self.voice)
+                self.set_notice(f"MIDI Channel -> {self.channel + 1}", now)
+                return
+            if k == "p":
+                self._ports = [None] + list_midi_outputs()
+                self._port_idx = (self._port_idx + 1) % len(self._ports)
+                try:
+                    self.midi.set_port(self._ports[self._port_idx])
+                    self.midi.set_voice(self.voice)
+                    self.set_notice(f"MIDI Port -> {self.midi.port_name}", now)
+                except Exception as exc:
+                    self.set_notice(f"MIDI Port error: {exc}", now)
+                return
             return
 
         # Teleprompter-only shortcuts
@@ -908,9 +946,13 @@ def main() -> None:
                     )
                     seq_st = ctrl.sequencer.status()
                     default_st = (
-                        f"AI Playing: {seq_st.title}"
+                        f"AI Playing: {seq_st.title} (press [Space] to stop)"
                         if seq_st.playing
-                        else "AI Studio ready — press [Space] to stop playback"
+                        else (
+                            f"Loaded: {seq_st.title} — press [Space] to replay"
+                            if ctrl.sequencer.has_last_playback
+                            else "AI Studio ready — ask your AI to play a song or progression!"
+                        )
                     )
                     return raw_det, (ctrl.active_notice(now) or default_st)
 
@@ -1005,10 +1047,9 @@ def main() -> None:
                                 midi.active_notes,
                                 audio.device_name,
                                 midi.port_name,
-                                ctrl.style,
                                 ctrl.voice,
                                 channel=ctrl.channel + 1,
-                                gate=ctrl.gate,
+                                has_loaded_track=ctrl.sequencer.has_last_playback,
                                 bridge_url=bridge.url if (bridge and bridge.is_running) else None,
                                 last_ai_command=ctrl.last_ai_command,
                                 listen_remaining=ls.remaining_sec() if ls else 0.0,
