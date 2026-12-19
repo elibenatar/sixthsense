@@ -785,6 +785,7 @@ class TestSixthSense(unittest.TestCase):
                 "play_chord",
                 "play_progression",
                 "play_arrangement",
+                "play_midi_file",
                 "stop_playback",
                 "listen_to_guitar",
                 "load_teleprompter_song",
@@ -824,11 +825,20 @@ class TestSixthSense(unittest.TestCase):
             self.assertEqual(a_res["note_count"], 1)
 
             with tempfile.TemporaryDirectory() as tmp:
+                mid_file = str(Path(tmp) / "mcp_out.mid")
                 exp = standalone_be.dispatch(
                     "export_midi",
-                    {"output_path": str(Path(tmp) / "mcp_out.mid"), "chords": "C G Am F", "bpm": 96.0},
+                    {"output_path": mid_file, "chords": "C G", "bpm": 220.0, "bars_per_chord": 0.25},
                 )
                 self.assertTrue(Path(exp["saved_path"]).exists())
+
+                # Play full .mid file directly via play_midi_file MCP tool!
+                mf_res = standalone_be.dispatch(
+                    "play_midi_file",
+                    {"path": mid_file, "title": "Exported Jam", "tempo_scale": 2.0, "wait": True},
+                )
+                self.assertEqual(mf_res["title"], "Exported Jam")
+                self.assertGreaterEqual(mf_res["note_count"], 6)
         finally:
             standalone_be.close()
 
@@ -868,6 +878,50 @@ class TestSixthSense(unittest.TestCase):
                 attached_be.close()
                 ctrl.sequencer.stop()
                 bridge.stop()
+
+    def test_compact_notes_sections_and_live_append_stitching(self) -> None:
+        from src.sequencer import BackgroundSequencer, expand_arrangement_notes
+
+        # 1. Compact array notes + reusable sections/order expand cleanly!
+        expanded, total_b = expand_arrangement_notes(
+            sections={
+                "verse": {"beats": 4, "notes": [["C4", 0.0, 1.0, 80], ["E4", 1.0, 1.0, 82]]},
+                "chorus": [["G4", 0.0, 2.0, 90]],
+            },
+            order=["verse", "chorus", "verse"],
+        )
+        self.assertEqual(len(expanded), 5)
+        self.assertEqual(total_b, 10.0)
+        self.assertEqual(expanded[2]["start_beat"], 4.0)  # chorus starts right after 4-beat verse
+        self.assertEqual(expanded[3]["start_beat"], 6.0)  # second verse starts right after 2-beat chorus
+
+        # 2. Live append=True stitches Part 2 onto running Part 1 with zero gap and updates replay_last!
+        with MidiOutput(dry_run=True) as midi:
+            seq = BackgroundSequencer(midi)
+            r1 = seq.play_arrangement(
+                notes=[["C4", 0.0, 4.0, 80]],
+                bpm=120.0,
+                title="Long Song",
+            )
+            self.assertEqual(r1["total_beats"], 4.0)
+            r2 = seq.play_arrangement(
+                notes=[["G4", 0.0, 4.0, 85]],
+                bpm=120.0,
+                title="Long Song",
+                append=True,
+            )
+            self.assertTrue(r2["stitched_live"])
+            self.assertEqual(r2["note_count"], 2)
+            self.assertEqual(r2["total_beats"], 8.0)
+            self.assertEqual(seq.status().total_beats, 8.0)
+            seq.stop()
+            # Replaying via replay_last() plays the FULL stitched 8-beat song!
+            replayed = seq.replay_last()
+            self.assertIsNotNone(replayed)
+            assert replayed is not None
+            self.assertEqual(replayed["note_count"], 2)
+            self.assertEqual(replayed["total_beats"], 8.0)
+            seq.stop()
 
 
 if __name__ == "__main__":

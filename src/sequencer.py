@@ -48,6 +48,76 @@ def parse_note_to_midi(note: int | str) -> int:
     return max(0, min(127, midi_num))
 
 
+def normalize_note_item(item: dict[str, Any] | list[Any] | tuple[Any, ...]) -> dict[str, Any]:
+    """Normalize either a dict note or compact array [note, start_beat, duration?, velocity?, channel?] into a dict."""
+    if isinstance(item, dict):
+        out: dict[str, Any] = {
+            "note": parse_note_to_midi(item["note"]),
+            "start_beat": max(0.0, float(item.get("start_beat", 0.0))),
+            "duration_beats": max(0.05, float(item.get("duration_beats", 1.0))),
+            "velocity": max(1, min(127, int(item.get("velocity", 80)))),
+        }
+        if item.get("channel") is not None:
+            out["channel"] = max(1, min(16, int(item["channel"])))
+        return out
+    if isinstance(item, (list, tuple)) and len(item) >= 2:
+        out = {
+            "note": parse_note_to_midi(item[0]),
+            "start_beat": max(0.0, float(item[1])),
+            "duration_beats": max(0.05, float(item[2])) if len(item) >= 3 and item[2] is not None else 1.0,
+            "velocity": max(1, min(127, int(item[3]))) if len(item) >= 4 and item[3] is not None else 80,
+        }
+        if len(item) >= 5 and item[4] is not None:
+            out["channel"] = max(1, min(16, int(item[4])))
+        return out
+    raise ValueError(
+        f"Invalid note entry '{item}'. Use dict {{'note','start_beat','duration_beats','velocity','channel'}} "
+        "or compact list [note, start_beat, duration_beats?, velocity?, channel?]."
+    )
+
+
+def expand_arrangement_notes(
+    notes: list[Any] | None = None,
+    sections: dict[str, Any] | None = None,
+    order: list[str] | None = None,
+) -> tuple[list[dict[str, Any]], float]:
+    """Normalize direct notes and/or expand reusable `sections` + `order` into a flat note list + total_beats."""
+    normalized: list[dict[str, Any]] = []
+    cursor_beat = 0.0
+
+    if sections and order:
+        for sec_name in order:
+            if sec_name not in sections:
+                raise ValueError(f"Section '{sec_name}' in `order` not found in `sections`.")
+            raw_sec = sections[sec_name]
+            if isinstance(raw_sec, dict):
+                sec_notes = raw_sec.get("notes", [])
+                explicit_beats = raw_sec.get("beats")
+            else:
+                sec_notes = raw_sec
+                explicit_beats = None
+            sec_max = 0.0
+            for raw_item in sec_notes:
+                n = normalize_note_item(raw_item)
+                end_b = n["start_beat"] + n["duration_beats"]
+                if end_b > sec_max:
+                    sec_max = end_b
+                shifted = dict(n)
+                shifted["start_beat"] = round(n["start_beat"] + cursor_beat, 4)
+                normalized.append(shifted)
+            sec_len = float(explicit_beats) if explicit_beats is not None else max(1.0, sec_max)
+            cursor_beat += sec_len
+
+    for raw_item in notes or []:
+        n = normalize_note_item(raw_item)
+        normalized.append(n)
+        end_b = n["start_beat"] + n["duration_beats"]
+        if end_b > cursor_beat:
+            cursor_beat = end_b
+
+    return normalized, max(1.0, cursor_beat)
+
+
 @dataclass(frozen=True)
 class SequencerStatus:
     """Snapshot of what the background MIDI sequencer is currently playing."""
@@ -85,6 +155,9 @@ class BackgroundSequencer:
         self._current_chord: str | None = None
         self._pass_start: float | None = None
         self._last_playback: tuple[str, dict[str, Any]] | None = None
+        self._live_pq: list[tuple[float, int, int, str, int | None, int, int]] | None = None
+        self._live_seq_i: int = 0
+        self._live_beat_sec: float = 0.6
 
     @property
     def is_playing(self) -> bool:
@@ -102,7 +175,7 @@ class BackgroundSequencer:
             self._loop = not self._loop
             if self._last_playback is not None:
                 kind, kwargs = self._last_playback
-                if kind in ("progression", "arrangement"):
+                if kind in ("progression", "arrangement", "midi_file"):
                     kwargs["loop"] = self._loop
             return self._loop
 
@@ -110,11 +183,12 @@ class BackgroundSequencer:
         """Update the voice used when the user replays the last loaded AI arrangement."""
         with self._lock:
             if self._last_playback is not None:
-                _, kwargs = self._last_playback
-                kwargs["voice"] = voice
+                kind, kwargs = self._last_playback
+                if kind in ("chord", "progression", "arrangement"):
+                    kwargs["voice"] = voice
 
     def replay_last(self) -> dict[str, Any] | None:
-        """Replay the last loaded AI chord, progression, or arrangement without re-prompting."""
+        """Replay the last loaded AI chord, progression, arrangement, or MIDI file without re-prompting."""
         with self._lock:
             if self._last_playback is None:
                 return None
@@ -127,6 +201,8 @@ class BackgroundSequencer:
             return self.play_progression(**kwargs)
         if kind == "arrangement":
             return self.play_arrangement(**kwargs)
+        if kind == "midi_file":
+            return self.play_midi_file(**kwargs)
         return None
 
     def status(self) -> SequencerStatus:
@@ -164,6 +240,7 @@ class BackgroundSequencer:
             self._kind = "idle"
             self._current_beat = 0.0
             self._pass_start = None
+            self._live_pq = None
             self._current_chord = None
 
         if worker is not None and worker is not threading.current_thread() and worker.is_alive():
@@ -205,6 +282,7 @@ class BackgroundSequencer:
                     self._playing = False
                     self._kind = "idle"
                     self._pass_start = None
+                    self._live_pq = None
                     if not stop_ev.is_set():
                         self._current_beat = self._total_beats
                     self._current_chord = None
@@ -418,52 +496,119 @@ class BackgroundSequencer:
 
     def play_arrangement(
         self,
-        notes: list[dict[str, Any]],
+        notes: list[Any] | None = None,
         bpm: float = 100.0,
         title: str = "AI Composition",
         loop: bool = False,
         voice: str | None = None,
         channel_voices: dict[int | str, str | int] | None = None,
         sustain_events: list[dict[str, Any]] | None = None,
+        sections: dict[str, Any] | None = None,
+        order: list[str] | None = None,
+        append: bool = False,
         wait: bool = False,
     ) -> dict[str, Any]:
         """Play a full multi-track polyphonic arrangement with exact beat timings.
 
-        Each note dict supports:
-          - note: int (0..127) or str ('C4', 'F#3', 'Bb4')
-          - start_beat: float (>= 0.0)
-          - duration_beats: float (default 1.0)
-          - velocity: int (1..127, default 80)
-          - channel: int 1..16 (optional; defaults to MidiOutput's primary channel)
+        Accepts either dict notes `{'note': 'C4', 'start_beat': 0.0, 'duration_beats': 1.0, 'velocity': 80, 'channel': 1}`
+        or compact arrays `['C4', 0.0, 1.0, 80, 1]`. Also supports reusable `sections` + `order` repeats and
+        `append=True` to stitch multi-part songs seamlessly into one continuous playable/replayable track!
         """
-        if not notes:
-            raise ValueError("Arrangement must include at least one note.")
+        norm_notes, chunk_beats = expand_arrangement_notes(notes=notes, sections=sections, order=order)
+        if not norm_notes:
+            raise ValueError("Arrangement must include at least one note (via `notes` or `sections`+`order`).")
         bpm_val = max(40.0, min(240.0, float(bpm)))
 
-        parsed_notes: list[tuple[float, float, int, int, int | None]] = []
-        max_beat = 0.0
-        for item in notes:
-            midi_note = parse_note_to_midi(item["note"])
-            start_b = max(0.0, float(item.get("start_beat", 0.0)))
-            dur_b = max(0.05, float(item.get("duration_beats", 1.0)))
-            vel = max(1, min(127, int(item.get("velocity", 80))))
-            ch_raw = item.get("channel")
-            ch_idx = None if ch_raw is None else max(0, min(15, int(ch_raw) - 1))
-            parsed_notes.append((start_b, start_b + dur_b, midi_note, vel, ch_idx))
-            if start_b + dur_b > max_beat:
-                max_beat = start_b + dur_b
-
-        parsed_sustain: list[tuple[float, bool, int | None]] = []
+        norm_sustain: list[dict[str, Any]] = []
         for ev in sustain_events or []:
             sb = max(0.0, float(ev.get("beat", ev.get("start_beat", 0.0))))
-            down = bool(ev.get("down", True))
+            entry: dict[str, Any] = {"beat": sb, "down": bool(ev.get("down", True))}
+            if ev.get("channel") is not None:
+                entry["channel"] = max(1, min(16, int(ev["channel"])))
+            norm_sustain.append(entry)
+            if sb > chunk_beats:
+                chunk_beats = sb
+
+        # Handle seamless append to an existing arrangement (both live while playing and for [Space] Replay!).
+        if append:
+            with self._lock:
+                prev_saved = self._last_playback
+                if prev_saved is not None and prev_saved[0] == "arrangement":
+                    prev_kwargs = prev_saved[1]
+                    prev_notes = list(prev_kwargs.get("notes", []))
+                    prev_sustain = list(prev_kwargs.get("sustain_events") or [])
+                    prev_total = max(
+                        1.0,
+                        self._total_beats,
+                        max((n["start_beat"] + n["duration_beats"] for n in prev_notes), default=0.0),
+                    )
+                    shifted_notes = [
+                        {**n, "start_beat": round(n["start_beat"] + prev_total, 4)} for n in norm_notes
+                    ]
+                    shifted_sustain = [
+                        {**e, "beat": round(e["beat"] + prev_total, 4)} for e in norm_sustain
+                    ]
+                    combined_notes = prev_notes + shifted_notes
+                    combined_sustain = prev_sustain + shifted_sustain
+                    new_total = prev_total + chunk_beats
+                    prev_kwargs["notes"] = combined_notes
+                    prev_kwargs["sustain_events"] = combined_sustain or None
+                    if title and title != "AI Composition":
+                        prev_kwargs["title"] = title
+                        self._title = title
+
+                    # Live zero-gap append into the actively running arrangement queue!
+                    if (
+                        self._playing
+                        and self._kind == "arrangement"
+                        and self._live_pq is not None
+                        and self._pass_start is not None
+                    ):
+                        beat_sec = self._live_beat_sec
+                        pass_start = self._pass_start
+                        for n in shifted_notes:
+                            ch_i = None if n.get("channel") is None else max(0, min(15, int(n["channel"]) - 1))
+                            heapq.heappush(
+                                self._live_pq,
+                                (pass_start + n["start_beat"] * beat_sec, 2, self._live_seq_i, "on", ch_i, n["note"], n["velocity"]),
+                            )
+                            self._live_seq_i += 1
+                            heapq.heappush(
+                                self._live_pq,
+                                (pass_start + (n["start_beat"] + n["duration_beats"]) * beat_sec, 0, self._live_seq_i, "off", ch_i, n["note"], 0),
+                            )
+                            self._live_seq_i += 1
+                        for ev in shifted_sustain:
+                            ch_i = None if ev.get("channel") is None else max(0, min(15, int(ev["channel"]) - 1))
+                            heapq.heappush(
+                                self._live_pq,
+                                (pass_start + ev["beat"] * beat_sec, 1, self._live_seq_i, "sus", ch_i, 1 if ev["down"] else 0, 0),
+                            )
+                            self._live_seq_i += 1
+                        self._total_beats = new_total
+                        return {
+                            "title": self._title,
+                            "note_count": len(combined_notes),
+                            "appended_notes": len(shifted_notes),
+                            "stitched_live": True,
+                            "bpm": self._bpm,
+                            "total_beats": round(new_total, 2),
+                            "loop": self._loop,
+                        }
+
+        parsed_notes: list[tuple[float, float, int, int, int | None]] = []
+        for item in norm_notes:
+            ch_raw = item.get("channel")
+            ch_idx = None if ch_raw is None else max(0, min(15, int(ch_raw) - 1))
+            parsed_notes.append((item["start_beat"], item["start_beat"] + item["duration_beats"], item["note"], item["velocity"], ch_idx))
+
+        parsed_sustain: list[tuple[float, bool, int | None]] = []
+        for ev in norm_sustain:
             ch_raw = ev.get("channel")
             ch_idx = None if ch_raw is None else max(0, min(15, int(ch_raw) - 1))
-            parsed_sustain.append((sb, down, ch_idx))
-            if sb > max_beat:
-                max_beat = sb
+            parsed_sustain.append((ev["beat"], ev["down"], ch_idx))
 
-        total_beats = max(1.0, max_beat)
+        total_beats = max(1.0, chunk_beats)
 
         def runner(gen: int, stop_ev: threading.Event) -> None:
             if voice:
@@ -474,35 +619,67 @@ class BackgroundSequencer:
                     self.midi.set_voice(v_val, channel=ch_i)
 
             beat_sec = 60.0 / bpm_val
+            first_pass = True
             while not stop_ev.is_set():
                 pass_start = time.monotonic()
-                with self._lock:
-                    if self._gen == gen:
-                        self._pass_start = pass_start
-                # Priority queue of (due_time, order_tiebreak, event_type, ch, val1, val2)
-                # Order: note_off (0) before sustain (1) before note_on (2) at identical beats.
                 pq: list[tuple[float, int, int, str, int | None, int, int]] = []
                 seq_i = 0
-                for start_b, end_b, m_note, vel, ch_idx in parsed_notes:
+                active_notes_src = parsed_notes
+                active_sus_src = parsed_sustain
+                if not first_pass:
+                    with self._lock:
+                        if self._last_playback and self._last_playback[0] == "arrangement":
+                            saved_kw = self._last_playback[1]
+                            active_notes_src = [
+                                (
+                                    n["start_beat"],
+                                    n["start_beat"] + n["duration_beats"],
+                                    n["note"],
+                                    n["velocity"],
+                                    None if n.get("channel") is None else max(0, min(15, int(n["channel"]) - 1)),
+                                )
+                                for n in saved_kw.get("notes", [])
+                            ]
+                            active_sus_src = [
+                                (
+                                    e["beat"],
+                                    e["down"],
+                                    None if e.get("channel") is None else max(0, min(15, int(e["channel"]) - 1)),
+                                )
+                                for e in (saved_kw.get("sustain_events") or [])
+                            ]
+                first_pass = False
+
+                for start_b, end_b, m_note, vel, ch_idx in active_notes_src:
                     heapq.heappush(pq, (pass_start + start_b * beat_sec, 2, seq_i, "on", ch_idx, m_note, vel))
                     seq_i += 1
                     heapq.heappush(pq, (pass_start + end_b * beat_sec, 0, seq_i, "off", ch_idx, m_note, 0))
                     seq_i += 1
-                for sb, down, ch_idx in parsed_sustain:
+                for sb, down, ch_idx in active_sus_src:
                     heapq.heappush(pq, (pass_start + sb * beat_sec, 1, seq_i, "sus", ch_idx, 1 if down else 0, 0))
                     seq_i += 1
 
-                while pq and not stop_ev.is_set():
-                    due_t, _, _, etype, ch_idx, a, b = pq[0]
-                    now = time.monotonic()
+                with self._lock:
+                    if self._gen == gen:
+                        self._pass_start = pass_start
+                        self._live_pq = pq
+                        self._live_seq_i = seq_i
+                        self._live_beat_sec = beat_sec
+
+                while not stop_ev.is_set():
                     with self._lock:
-                        if self._gen == gen:
-                            self._current_beat = min(total_beats, max(0.0, (now - pass_start) / beat_sec))
+                        if not pq:
+                            break
+                        due_t = pq[0][0]
+                    now = time.monotonic()
                     if due_t > now + 0.001:
-                        if not self._sleep_until(due_t, stop_ev):
+                        if not self._sleep_until(min(due_t, now + 0.05), stop_ev):
                             break
                         continue
-                    heapq.heappop(pq)
+                    with self._lock:
+                        if not pq or pq[0][0] > time.monotonic() + 0.001:
+                            continue
+                        _, _, _, etype, ch_idx, a, b = heapq.heappop(pq)
                     if etype == "on":
                         self.midi.note_on(a, velocity=b, channel=ch_idx)
                     elif etype == "off":
@@ -514,20 +691,21 @@ class BackgroundSequencer:
                     break
             self.midi.all_notes_off()
 
-        with self._lock:
-            self._last_playback = (
-                "arrangement",
-                {
-                    "notes": [dict(n) for n in notes],
-                    "bpm": bpm_val,
-                    "title": title,
-                    "loop": loop,
-                    "voice": voice,
-                    "channel_voices": dict(channel_voices) if channel_voices else None,
-                    "sustain_events": [dict(e) for e in sustain_events] if sustain_events else None,
-                    "wait": False,
-                },
-            )
+        if not append or self._last_playback is None or self._last_playback[0] != "arrangement":
+            with self._lock:
+                self._last_playback = (
+                    "arrangement",
+                    {
+                        "notes": [dict(n) for n in norm_notes],
+                        "bpm": bpm_val,
+                        "title": title,
+                        "loop": loop,
+                        "voice": voice,
+                        "channel_voices": dict(channel_voices) if channel_voices else None,
+                        "sustain_events": [dict(e) for e in norm_sustain] if norm_sustain else None,
+                        "wait": False,
+                    },
+                )
         self._start_worker(
             runner,
             kind="arrangement",
@@ -540,9 +718,112 @@ class BackgroundSequencer:
             self._thread.join(timeout=(total_beats * 60.0 / bpm_val) + 2.0)
         return {
             "title": title,
-            "note_count": len(parsed_notes),
+            "note_count": len(norm_notes),
             "bpm": bpm_val,
             "total_beats": round(total_beats, 2),
+            "loop": loop,
+        }
+
+    def play_midi_file(
+        self,
+        path: str | Path,
+        title: str | None = None,
+        tempo_scale: float = 1.0,
+        loop: bool = False,
+        wait: bool = False,
+    ) -> dict[str, Any]:
+        """Play a full standard .mid file (any length / thousands of notes) directly on USB-MIDI."""
+        mid_path = Path(path)
+        if not mid_path.exists():
+            raise ValueError(f"MIDI file not found: {mid_path}")
+        mid = mido.MidiFile(str(mid_path))
+        scale = max(0.25, min(2.5, float(tempo_scale)))
+
+        merged = mido.merge_tracks(mid.tracks)
+        tempo = 500000  # 120 BPM default MIDI tempo
+        first_bpm: float | None = None
+        abs_sec = 0.0
+        events: list[tuple[float, mido.Message]] = []
+        note_count = 0
+
+        for msg in merged:
+            if msg.time:
+                abs_sec += mido.tick2second(msg.time, mid.ticks_per_beat, tempo) / scale
+            if msg.is_meta:
+                if msg.type == "set_tempo":
+                    tempo = msg.tempo
+                    if first_bpm is None:
+                        first_bpm = mido.tempo2bpm(tempo) * scale
+                continue
+            if msg.type in ("note_on", "note_off", "program_change", "control_change"):
+                events.append((abs_sec, msg))
+                if msg.type == "note_on" and msg.velocity > 0:
+                    note_count += 1
+
+        if not events:
+            raise ValueError(f"MIDI file '{mid_path.name}' contains no playable MIDI events.")
+
+        bpm_val = max(40.0, min(240.0, float(first_bpm or (120.0 * scale))))
+        total_sec = max(0.5, events[-1][0])
+        total_beats = max(1.0, total_sec * (bpm_val / 60.0))
+        display_title = title or mid_path.stem
+
+        def runner(gen: int, stop_ev: threading.Event) -> None:
+            while not stop_ev.is_set():
+                pass_start = time.monotonic()
+                with self._lock:
+                    if self._gen == gen:
+                        self._pass_start = pass_start
+                for due_offset, msg in events:
+                    if stop_ev.is_set():
+                        break
+                    due_t = pass_start + due_offset
+                    if not self._sleep_until(due_t, stop_ev):
+                        break
+                    ch = getattr(msg, "channel", 0)
+                    if msg.type == "note_on":
+                        if msg.velocity > 0:
+                            self.midi.note_on(msg.note, velocity=msg.velocity, channel=ch)
+                        else:
+                            self.midi.note_off(msg.note, channel=ch)
+                    elif msg.type == "note_off":
+                        self.midi.note_off(msg.note, channel=ch)
+                    elif msg.type == "program_change":
+                        self.midi.set_voice(msg.program, channel=ch)
+                    elif msg.type == "control_change" and msg.control == 64:
+                        self.midi.set_sustain(msg.value >= 64, channel=ch)
+                if not self._loop:
+                    break
+            self.midi.all_notes_off()
+
+        with self._lock:
+            self._last_playback = (
+                "midi_file",
+                {
+                    "path": str(mid_path.resolve()),
+                    "title": display_title,
+                    "tempo_scale": scale,
+                    "loop": loop,
+                    "wait": False,
+                },
+            )
+        self._start_worker(
+            runner,
+            kind="midi_file",
+            title=display_title,
+            bpm=bpm_val,
+            loop=loop,
+            total_beats=total_beats,
+        )
+        if wait and not loop and self._thread is not None:
+            self._thread.join(timeout=total_sec + 3.0)
+        return {
+            "title": display_title,
+            "path": str(mid_path.resolve()),
+            "note_count": note_count,
+            "duration_sec": round(total_sec, 2),
+            "bpm": round(bpm_val, 1),
+            "tempo_scale": scale,
             "loop": loop,
         }
 
@@ -575,11 +856,12 @@ def export_midi_file(
     events: list[tuple[int, int, mido.Message]] = []  # (abs_tick, order, msg)
 
     if notes:
-        for item in notes:
-            m_note = parse_note_to_midi(item["note"])
-            start_tick = int(round(max(0.0, float(item.get("start_beat", 0.0))) * ticks_per_beat))
-            dur_tick = max(12, int(round(max(0.05, float(item.get("duration_beats", 1.0))) * ticks_per_beat)))
-            vel = max(1, min(127, int(item.get("velocity", 80))))
+        for raw_item in notes:
+            item = normalize_note_item(raw_item)
+            m_note = item["note"]
+            start_tick = int(round(item["start_beat"] * ticks_per_beat))
+            dur_tick = max(12, int(round(item["duration_beats"] * ticks_per_beat)))
+            vel = item["velocity"]
             ch_raw = item.get("channel")
             ch_idx = default_ch if ch_raw is None else max(0, min(15, int(ch_raw) - 1))
             events.append((start_tick, 1, mido.Message("note_on", channel=ch_idx, note=m_note, velocity=vel, time=0)))

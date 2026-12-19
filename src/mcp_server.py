@@ -34,8 +34,12 @@ Workflows you excel at:
    - Call `play_progression` for fast voice-led chord grooves (8 styles: sustained, ballad,
      arpeggio, bass, reggae_skank, blues_shuffle, alberti, coldplay_pulse) or `one_man_band=True`
      (Ch 1 Keys + Ch 2 Acoustic Bass + Ch 10 Drums). Set `loop=True` so the user can jam over it!
-   - Call `play_arrangement` for famous melodies, original two-handed piano pieces, or custom
-     multi-channel tracks using note names ('C4', 'F#3', 'Bb4') or MIDI ints (0-127).
+   - Call `play_arrangement` for melodies, original two-handed piano pieces, or multi-channel tracks.
+     TIP for long/full songs (hundreds or thousands of notes):
+       * Use compact note arrays `["E4", 0.0, 0.5, 82]` (or `["E4", 0.0, 0.5, 82, 1]`) instead of verbose dicts (3-4x fewer tokens!).
+       * Use `sections` + `order` to define repeating verses/choruses ONCE without repeating notes!
+       * Use `append=True` to stitch extra sections seamlessly into the running song with zero pause (and `[Space]` replays the full stitched song!).
+       * Or write a `.mid` file and call `play_midi_file(path)` for unlimited multi-thousand-note songs in a single call!
      Channel 10 GM Drums: 36=Kick, 38=Snare, 42=Closed Hat, 46=Open Hat, 49=Crash.
 2. Listen to the user's guitar and back them up:
    - Call `listen_to_guitar(seconds=6..10)` to hear their chords, riff notes, BPM, and energy.
@@ -240,13 +244,27 @@ class SixthSenseBackend:
 
         if action == "play_arrangement":
             res = seq.play_arrangement(
-                notes=list(payload["notes"]),
+                notes=payload.get("notes"),
                 bpm=float(payload.get("bpm", 100.0)),
                 title=str(payload.get("title", "AI Composition")),
                 loop=bool(payload.get("loop", False)),
                 voice=payload.get("voice"),
                 channel_voices=payload.get("channel_voices"),
                 sustain_events=payload.get("sustain_events"),
+                sections=payload.get("sections"),
+                order=payload.get("order"),
+                append=bool(payload.get("append", False)),
+                wait=bool(payload.get("wait", False)),
+            )
+            res["backend_mode"] = "standalone"
+            return res
+
+        if action == "play_midi_file":
+            res = seq.play_midi_file(
+                path=str(payload["path"]),
+                title=payload.get("title"),
+                tempo_scale=float(payload.get("tempo_scale", 1.0)),
+                loop=bool(payload.get("loop", False)),
                 wait=bool(payload.get("wait", False)),
             )
             res["backend_mode"] = "standalone"
@@ -467,28 +485,31 @@ def create_mcp_server(backend: SixthSenseBackend | None = None) -> MCPServer:
 
     @server.tool()
     def play_arrangement(
-        notes: list[dict[str, Any]],
+        notes: list[Any] | None = None,
         bpm: float = 100.0,
         title: str = "AI Composition",
         loop: bool = False,
         voice: str | None = None,
         channel_voices: dict[str, str | int] | None = None,
         sustain_events: list[dict[str, Any]] | None = None,
+        sections: dict[str, Any] | None = None,
+        order: list[str] | None = None,
+        append: bool = False,
         wait: bool = False,
     ) -> dict[str, Any]:
         """Play a polyphonic multi-track arrangement (melody + left hand + optional Ch 2 bass + Ch 10 drums).
 
-        Each note object in `notes`:
-          - note: note name like 'C4', 'F#3', 'Bb4' or MIDI int 0..127 (Ch 10 drums: 36=Kick, 38=Snare, 42=Hat)
-          - start_beat: float >= 0.0
-          - duration_beats: float (default 1.0)
-          - velocity: int 1..127 (default 80)
-          - channel: int 1..16 (optional; defaults to primary MIDI channel)
+        Each entry in `notes` (or inside `sections`) accepts EITHER:
+          - Compact array (recommended for long songs!): ['C4', start_beat, duration_beats, velocity?, channel?]
+          - Dict: {'note': 'C4', 'start_beat': 0.0, 'duration_beats': 1.0, 'velocity': 80, 'channel': 1}
+        Optional `sections` + `order`: define repeating parts once, e.g.
+          sections={'verse': {'beats': 16, 'notes': [...]}, 'chorus': [...]}, order=['verse', 'chorus', 'verse', 'chorus'].
+        Optional `append=True`: seamlessly stitches this chunk onto the end of the currently loaded/playing arrangement
+          with zero gap—and [Space] replays the entire stitched song!
         Optional `sustain_events`: [{'beat': 0.0, 'down': True}, {'beat': 4.0, 'down': False}].
         Set wait=True (with loop=False) to wait until playback completes before your next tool call.
         """
-        max_b = max((float(n.get("start_beat", 0.0)) + float(n.get("duration_beats", 1.0)) for n in notes), default=4.0)
-        timeout = max(15.0, (max_b * 60.0 / max(40.0, bpm)) + 5.0) if (wait and not loop) else 15.0
+        timeout = 180.0 if (wait and not loop) else 20.0
         return be.dispatch(
             "play_arrangement",
             {
@@ -499,6 +520,35 @@ def create_mcp_server(backend: SixthSenseBackend | None = None) -> MCPServer:
                 "voice": voice,
                 "channel_voices": channel_voices,
                 "sustain_events": sustain_events,
+                "sections": sections,
+                "order": order,
+                "append": append,
+                "wait": wait,
+            },
+            timeout=timeout,
+        )
+
+    @server.tool()
+    def play_midi_file(
+        path: str,
+        title: str | None = None,
+        tempo_scale: float = 1.0,
+        loop: bool = False,
+        wait: bool = False,
+    ) -> dict[str, Any]:
+        """Play a full standard .mid file (unlimited notes / full 3-5 minute songs) directly on USB-MIDI.
+
+        Use `tempo_scale` (e.g. 0.75 for slower practice, 1.0 normal) and `loop=True` to repeat.
+        Pressing [Space] in AI Studio replays the entire MIDI file!
+        """
+        timeout = 300.0 if (wait and not loop) else 20.0
+        return be.dispatch(
+            "play_midi_file",
+            {
+                "path": path,
+                "title": title,
+                "tempo_scale": tempo_scale,
+                "loop": loop,
                 "wait": wait,
             },
             timeout=timeout,

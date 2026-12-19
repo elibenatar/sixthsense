@@ -296,21 +296,42 @@ class LiveControlState:
             return res
 
         if action == "play_arrangement":
+            is_append = bool(payload.get("append", False))
             self.view = "ai_studio"
-            self.reset_outputs()
+            if not is_append:
+                self.reset_outputs()
             self._sync_analyzer_for_view()
             res = self.sequencer.play_arrangement(
-                notes=list(payload["notes"]),
+                notes=payload.get("notes"),
                 bpm=float(payload.get("bpm", 100.0)),
                 title=str(payload.get("title", "AI Composition")),
                 loop=bool(payload.get("loop", False)),
                 voice=payload.get("voice"),
                 channel_voices=payload.get("channel_voices"),
                 sustain_events=payload.get("sustain_events"),
+                sections=payload.get("sections"),
+                order=payload.get("order"),
+                append=is_append,
                 wait=bool(payload.get("wait", False)),
             )
-            self.last_ai_command = f"play_arrangement({res['title']}, {res['note_count']} notes)"
-            self.set_notice(f"AI playing {res['title']}", now)
+            tag = "appended" if is_append else f"{res['note_count']} notes"
+            self.last_ai_command = f"play_arrangement({res['title']}, {tag})"
+            self.set_notice(f"AI {'appended to' if is_append else 'playing'} {res['title']}", now)
+            return res
+
+        if action == "play_midi_file":
+            self.view = "ai_studio"
+            self.reset_outputs()
+            self._sync_analyzer_for_view()
+            res = self.sequencer.play_midi_file(
+                path=str(payload["path"]),
+                title=payload.get("title"),
+                tempo_scale=float(payload.get("tempo_scale", 1.0)),
+                loop=bool(payload.get("loop", False)),
+                wait=bool(payload.get("wait", False)),
+            )
+            self.last_ai_command = f"play_midi_file({res['title']}, {res['note_count']} notes)"
+            self.set_notice(f"AI playing MIDI file: {res['title']}", now)
             return res
 
         if action == "stop":

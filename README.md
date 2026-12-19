@@ -138,7 +138,9 @@ Press single keys anytime in the terminal (or double-clicked `sixthsense.exe`) w
 
 ## MCP Server Setup (AI Bandmate Mode)
 
-SixthSense includes a built-in **Model Context Protocol (MCP)** server with **10 musical tools** (`get_status`, `configure_rig`, `play_chord`, `play_progression`, `play_arrangement`, `stop_playback`, `listen_to_guitar`, `load_teleprompter_song`, `control_teleprompter`, `export_midi`).
+SixthSense includes a built-in **Model Context Protocol (MCP)** server with **11 musical tools** (`get_status`, `configure_rig`, `play_chord`, `play_progression`, `play_arrangement`, `play_midi_file`, `stop_playback`, `listen_to_guitar`, `load_teleprompter_song`, `control_teleprompter`, `export_midi`).
+
+* **Full-Length Song Support:** `play_midi_file` plays any `.mid` file (unlimited notes / full 3–5 minute pieces) directly on your keyboard, and `play_arrangement` supports compact array notes (`["E4", 0.0, 0.5, 82]`), reusable `sections` + `order` repeats, and live `append=True` stitching with zero gaps between chunks—all replayable with **`[Space]`** in AI Studio!
 
 * **Attached Mode (Recommended):** Keep `sixthsense.exe` (or `python -m src.main`) open—the MCP server automatically detects the live localhost bridge (`http://127.0.0.1:8765`), avoiding Windows USB-MIDI port conflicts while showing AI playback live in **AI Studio** and pushing charts straight to **Teleprompter**.
 * **Standalone Mode:** If `sixthsense.exe` isn't open, the MCP server connects directly to your USB-MIDI keyboard and microphone on demand.
