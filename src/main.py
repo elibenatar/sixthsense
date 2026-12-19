@@ -16,7 +16,7 @@ from src.audio_in import LiveAudioStream, WavAudioStream, list_audio_inputs
 from src.band import OneManBand
 from src.bridge import DEFAULT_BRIDGE_PORT, GuitarListenSession, LocalBridgeServer
 from src.dashboard import render_ai_studio, render_dashboard, render_teleprompter
-from src.midi_out import VOICES, MidiOutput, find_casio_port, list_midi_outputs, midi_to_note_name
+from src.midi_out import VOICES, MidiOutput, find_casio_port, list_midi_outputs, midi_to_note_name, parse_midi_channel
 from src.riff_trader import TRADE_MODES, ChordLooper, RiffTrader
 from src.sequencer import BackgroundSequencer, default_songs_dir, export_midi_file, list_saved_songs
 from src.song_sheet import PRESET_SONGS, SongTeleprompter, parse_chart
@@ -241,6 +241,7 @@ class LiveControlState:
                     "total_sec": seq.total_sec,
                     "progress": seq.progress,
                     "current_chord": seq.current_chord,
+                    "last_error": seq.last_error,
                 },
             }
 
@@ -249,7 +250,7 @@ class LiveControlState:
                 port_req = payload["midi_port"]
                 self.midi.set_port(None if port_req in (None, "", "dry_run") else str(port_req))
             if "channel" in payload and payload["channel"] is not None:
-                ch_idx = max(0, min(15, int(payload["channel"]) - 1))
+                ch_idx = parse_midi_channel(payload["channel"], one_based=True)
                 self.channel = ch_idx
                 self.midi.set_channel(ch_idx)
             if "voice" in payload and payload["voice"] in VOICE_KEYS:
@@ -1016,40 +1017,60 @@ def main() -> None:
                 bridge.start()
 
             initial = ChordDetection(None, None, None, 0.0, 0.0, False, init_bpm if start_view == "teleprompter" else None)
+            last_det = initial
 
-            def step(chunk, sim_time: float | None = None) -> tuple[ChordDetection, str]:
+            def step(chunk, sim_time: float | None = None) -> tuple[ChordDetection, str, bool]:
+                nonlocal last_det
                 now = time.monotonic() if sim_time is None else sim_time
                 key = _poll_keypress()
+                key_pressed = bool(key)
                 if key:
                     ctrl.handle_key(key, now=now)
 
                 # If AI/MCP is actively listening to the user's guitar, capture pure audio without piano notes.
                 active_listen = ctrl.listen_session
                 if active_listen is not None:
-                    raw_det = analyzer.process_chunk(chunk, timestamp=now)
-                    finished = active_listen.record(raw_det, now)
+                    if chunk is not None:
+                        raw_det = analyzer.process_chunk(chunk, timestamp=now)
+                        finished = active_listen.record(raw_det, now)
+                        last_det = raw_det
+                    else:
+                        raw_det = last_det
+                        finished = active_listen.remaining_sec(now) <= 0.0
+                        if finished:
+                            active_listen.finish_now(now)
                     if finished and ctrl.listen_session is active_listen:
                         ctrl.listen_session = None
                     rem = active_listen.remaining_sec(now)
-                    return raw_det, f"AI LISTENING TO GUITAR ({rem:.1f}s remaining)..."
+                    return raw_det, f"AI LISTENING TO GUITAR ({rem:.1f}s remaining)...", key_pressed
 
                 if ctrl.view == "ai_studio":
-                    raw_det = analyzer.process_chunk(
-                        chunk,
-                        timestamp=now,
-                        active_midi_notes=midi.active_notes,
-                    )
-                    seq_st = ctrl.sequencer.status()
-                    default_st = (
-                        f"AI Playing: {seq_st.title} (press [Space] to stop)"
-                        if seq_st.playing
-                        else (
-                            f"Loaded: {seq_st.title} — press [Space] to replay"
-                            if ctrl.sequencer.has_last_playback
-                            else "AI Studio ready — ask your AI to play a song or progression!"
+                    if chunk is not None:
+                        raw_det = analyzer.process_chunk(
+                            chunk,
+                            timestamp=now,
+                            active_midi_notes=midi.active_notes,
                         )
-                    )
-                    return raw_det, (ctrl.active_notice(now) or default_st)
+                        last_det = raw_det
+                    else:
+                        raw_det = ChordDetection(None, None, None, 0.0, 0.0, False, None)
+                    seq_st = ctrl.sequencer.status()
+                    if seq_st.last_error:
+                        default_st = f"Playback error: {seq_st.last_error}"
+                    elif seq_st.playing:
+                        default_st = f"AI Playing: {seq_st.title} (press [Space] to stop)"
+                    elif ctrl.sequencer.has_last_playback:
+                        default_st = f"Loaded: {seq_st.title} — press [Space] to replay"
+                    else:
+                        default_st = "AI Studio ready — ask your AI to play a song or progression!"
+                    return raw_det, (ctrl.active_notice(now) or default_st), key_pressed
+
+                # If the audio mic temporarily stalled (chunk is None), keep UI & hotkeys responsive without DSP errors.
+                if chunk is None:
+                    if ctrl.view == "teleprompter":
+                        tp_status = ctrl.active_notice(now) or f"Waiting for audio input... ({ctrl.teleprompter.title})"
+                        return last_det, tp_status, key_pressed
+                    return last_det, (ctrl.active_notice(now) or f"Mode: {ctrl.mode}"), key_pressed
 
                 if ctrl.view == "teleprompter":
                     last_trig = band.last_trigger_time if ctrl.tp_use_band else accompanist.last_trigger_time
@@ -1064,13 +1085,15 @@ def main() -> None:
                         band.update(chart_det, midi, now=now)
                     else:
                         accompanist.update(chart_det, midi, now=now)
-                    return chart_det, (ctrl.active_notice(now) or status)
+                    last_det = chart_det
+                    return chart_det, (ctrl.active_notice(now) or status), key_pressed
 
                 mode = ctrl.mode
                 if mode in TRADE_MODES and trader.phase == "responding":
                     det = ChordDetection(None, None, None, 0.0, 0.0, False, None)
                     status = trader.update(det, midi, now=now)
-                    return det, status
+                    last_det = det
+                    return det, status, key_pressed
 
                 if mode in TRADE_MODES:
                     last_trig = trader.last_trigger_time
@@ -1106,7 +1129,8 @@ def main() -> None:
                 else:
                     accompanist.update(det, midi, now=now)
                     status = ctrl.active_notice(now) or f"Mode: {mode}"
-                return det, status
+                last_det = det
+                return det, status, key_pressed
 
             try:
                 if args.no_ui:
@@ -1115,7 +1139,7 @@ def main() -> None:
                         sim_t = 0.0
                         for chunk in audio.chunks():
                             sim_t += len(chunk) / audio.sample_rate
-                            det, status = step(chunk, sim_time=sim_t if args.fast else None)
+                            det, status, _ = step(chunk, sim_time=sim_t if args.fast else None)
                             if ctrl.should_quit:
                                 break
                             line = status if ctrl.view == "teleprompter" else f"Chord: {det.chord_name} | {status}"
@@ -1124,10 +1148,10 @@ def main() -> None:
                                 last_log = line
                     else:
                         while not ctrl.should_quit:
-                            chunk = audio.read_chunk()
-                            if chunk is None:
-                                continue
-                            det, status = step(chunk)
+                            chunk = audio.read_chunk(timeout=0.05)
+                            det, status, _ = step(chunk)
+                            if ctrl.should_quit:
+                                break
                             line = status if ctrl.view == "teleprompter" else f"Chord: {det.chord_name} | {status}"
                             if line != last_log:
                                 print(line)
@@ -1221,26 +1245,42 @@ def main() -> None:
                         if ctrl.view == "teleprompter"
                         else f"Mode: {ctrl.mode}"
                     )
-                    with Live(render(initial, init_status), console=console, refresh_per_second=12) as live:
+                    ui_refresh_interval = 0.10  # 10 Hz steady refresh eliminates Windows cmd.exe flicker
+                    last_ui_t = 0.0
+                    last_ui_sig: tuple = ()
+
+                    def maybe_refresh(live_ctx: Live, det: ChordDetection, status: str, force: bool = False) -> None:
+                        nonlocal last_ui_t, last_ui_sig
+                        now_ui = time.monotonic()
+                        sig = (ctrl.view, status, ctrl.last_ai_command, ctrl.sequencer.is_playing)
+                        if force or sig != last_ui_sig or (now_ui - last_ui_t) >= ui_refresh_interval:
+                            live_ctx.update(render(det, status), refresh=True)
+                            last_ui_t = now_ui
+                            last_ui_sig = sig
+
+                    with Live(
+                        render(initial, init_status),
+                        console=console,
+                        screen=True,
+                        auto_refresh=False,
+                    ) as live:
                         if isinstance(audio, WavAudioStream):
                             sim_t = 0.0
                             for chunk in audio.chunks():
                                 sim_t += len(chunk) / audio.sample_rate
-                                det, status = step(chunk, sim_time=sim_t if args.fast else None)
+                                det, status, key_pressed = step(chunk, sim_time=sim_t if args.fast else None)
                                 if ctrl.should_quit:
                                     break
                                 handle_custom_chart_prompt(live)
-                                live.update(render(det, status))
+                                maybe_refresh(live, det, status, force=key_pressed)
                         else:
                             while not ctrl.should_quit:
-                                chunk = audio.read_chunk()
-                                if chunk is None:
-                                    continue
-                                det, status = step(chunk)
+                                chunk = audio.read_chunk(timeout=0.05)
+                                det, status, key_pressed = step(chunk)
                                 if ctrl.should_quit:
                                     break
                                 handle_custom_chart_prompt(live)
-                                live.update(render(det, status))
+                                maybe_refresh(live, det, status, force=key_pressed)
             except KeyboardInterrupt:
                 pass
             finally:

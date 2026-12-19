@@ -15,7 +15,7 @@ from src.accompanist import STYLES
 from src.analyzer import AudioAnalyzer
 from src.audio_in import LiveAudioStream, list_audio_inputs
 from src.bridge import DEFAULT_BRIDGE_HOST, DEFAULT_BRIDGE_PORT, GuitarListenSession
-from src.midi_out import VOICES, MidiOutput, list_midi_outputs, midi_to_note_name
+from src.midi_out import VOICES, MidiOutput, list_midi_outputs, midi_to_note_name, parse_midi_channel
 from src.sequencer import BackgroundSequencer, default_songs_dir, export_midi_file, list_saved_songs
 from src.song_sheet import PRESET_SONGS, SongTeleprompter, parse_chart
 
@@ -194,6 +194,7 @@ class SixthSenseBackend:
                     "total_sec": st.total_sec,
                     "progress": st.progress,
                     "current_chord": st.current_chord,
+                    "last_error": st.last_error,
                 },
             }
 
@@ -202,7 +203,7 @@ class SixthSenseBackend:
                 port_req = payload["midi_port"]
                 midi.set_port(None if port_req in (None, "", "dry_run") else str(port_req))
             if "channel" in payload and payload["channel"] is not None:
-                midi.set_channel(max(0, min(15, int(payload["channel"]) - 1)))
+                midi.set_channel(parse_midi_channel(payload["channel"], one_based=True))
             if "voice" in payload and payload["voice"] in VOICES:
                 self._voice = str(payload["voice"])
                 midi.set_voice(self._voice)

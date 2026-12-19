@@ -23,12 +23,17 @@ def _meter_bar(value: float, width: int = 24, filled_style: str = "green") -> Te
 
 
 def _control_cell(key: str, label: str, value: str, value_style: str = "white") -> Text:
-    """Format one hotkey + setting slot cleanly."""
-    t = Text()
+    """Format one hotkey + setting slot cleanly on a single non-wrapping line."""
+    t = Text(no_wrap=True, overflow="ellipsis")
     t.append(f"[{key}]", style="bold cyan")
     t.append(f" {label:<12}: ", style="dim")
     t.append(value, style=value_style)
     return t
+
+
+def _single_line(text: str, style: str = "") -> Text:
+    """Render a fixed single-line Text cell so dynamic content never wraps and shifts panel height."""
+    return Text(text, style=style, no_wrap=True, overflow="ellipsis")
 
 
 def render_dashboard(
@@ -87,12 +92,11 @@ def render_dashboard(
 
     meta = Table.grid(expand=True, padding=(0, 1))
     meta.add_row(Text(""))
-    if status_text:
-        meta.add_row(Text(f"Session     : {status_text}", style="bold yellow"))
-    meta.add_row(Text(f"Piano Notes : {notes_str}", style="bold green"))
-    meta.add_row(Text(f"Audio In    : {audio_name}", style="dim"))
+    meta.add_row(_single_line(f"Session     : {status_text or '---'}", style="bold yellow" if status_text else "dim"))
+    meta.add_row(_single_line(f"Piano Notes : {notes_str}", style="bold green"))
+    meta.add_row(_single_line(f"Audio In    : {audio_name}", style="dim"))
     meta.add_row(Text(""))
-    meta.add_row(Text("Controls (press key to toggle / cycle)", style="bold white"))
+    meta.add_row(_single_line("Controls (press key to toggle / cycle)", style="bold white"))
 
     short_midi = midi_name if len(midi_name) <= 18 else midi_name[:17] + "…"
     controls = Table.grid(expand=True, padding=(0, 2))
@@ -219,6 +223,8 @@ def render_teleprompter(
 
     info = Table.grid(expand=True, padding=(0, 1))
     info.add_row(Text(""))
+    chart_line.no_wrap = True
+    chart_line.overflow = "ellipsis"
     info.add_row(chart_line)
     info.add_row(
         Text.assemble(
@@ -227,12 +233,11 @@ def render_teleprompter(
             (f"  Bar {max(0, idx + 1)}/{len(slots)}  |  Next Match: {next_pct}%  |  {teleprompter.bpm:.0f} BPM", "dim"),
         )
     )
-    if status_text:
-        info.add_row(Text(f"Status   : {status_text}", style="bold yellow"))
-    info.add_row(Text(f"Notes    : {notes_str}", style="bold green"))
-    info.add_row(Text(f"Audio In : {audio_name}", style="dim"))
+    info.add_row(_single_line(f"Status   : {status_text or '---'}", style="bold yellow" if status_text else "dim"))
+    info.add_row(_single_line(f"Notes    : {notes_str}", style="bold green"))
+    info.add_row(_single_line(f"Audio In : {audio_name}", style="dim"))
     info.add_row(Text(""))
-    info.add_row(Text("Teleprompter Controls (press key to toggle / cycle)", style="bold white"))
+    info.add_row(_single_line("Teleprompter Controls (press key to toggle / cycle)", style="bold white"))
 
     short_midi = midi_name if len(midi_name) <= 18 else midi_name[:17] + "…"
     short_title = teleprompter.title if len(teleprompter.title) <= 22 else teleprompter.title[:21] + "…"
@@ -389,7 +394,8 @@ def render_ai_studio(
         else:
             left.add_row(Text("AI Studio Status", style="bold magenta"))
             left.add_row(Text("  IDLE — Ready for MCP / AI commands  ", style="bold white"))
-            left.add_row(Text("Ask your AI to play a song, loop a band, or listen to your guitar!", style="dim"))
+            left.add_row(_single_line("Ask your AI to play a song, loop a band, or listen to your guitar!", style="dim"))
+            left.add_row(Text(""))
 
     right = Table.grid(padding=(0, 1))
     right.add_row(Text("MCP Local Bridge", style="bold white"))
@@ -404,20 +410,22 @@ def render_ai_studio(
 
     info = Table.grid(expand=True, padding=(0, 1))
     info.add_row(Text(""))
-    if last_ai_command:
-        info.add_row(Text(f"Last AI Cmd : {last_ai_command}", style="bold cyan"))
-    if status_text:
-        info.add_row(Text(f"Session     : {status_text}", style="bold yellow"))
-    info.add_row(Text(f"Piano Notes : {notes_str}", style="bold green"))
+    info.add_row(_single_line(f"Last AI Cmd : {last_ai_command or '(none yet)'}", style="bold cyan" if last_ai_command else "dim"))
+    seq_err = getattr(seq_status, "last_error", None)
+    if seq_err:
+        info.add_row(_single_line(f"Session     : Playback error: {seq_err}", style="bold red"))
+    else:
+        info.add_row(_single_line(f"Session     : {status_text or '---'}", style="bold yellow" if status_text else "dim"))
+    info.add_row(_single_line(f"Piano Notes : {notes_str}", style="bold green"))
     lib_str = (
         f"{saved_count} saved song{'s' if saved_count != 1 else ''} in songs/{f' · {saved_label}' if saved_label else ''}"
         if saved_count > 0
         else "Empty (press [S] to save a loaded track to songs/)"
     )
-    info.add_row(Text(f"Library     : {lib_str}", style="dim"))
-    info.add_row(Text(f"Audio In    : {audio_name}", style="dim"))
+    info.add_row(_single_line(f"Library     : {lib_str}", style="dim"))
+    info.add_row(_single_line(f"Audio In    : {audio_name}", style="dim"))
     info.add_row(Text(""))
-    info.add_row(Text("AI Studio Controls (press key to toggle / cycle)", style="bold white"))
+    info.add_row(_single_line("AI Studio Controls (press key to toggle / cycle)", style="bold white"))
 
     short_midi = midi_name if len(midi_name) <= 18 else midi_name[:17] + "…"
     play_label = "Stop AI" if seq_status.playing else "Play / Replay"

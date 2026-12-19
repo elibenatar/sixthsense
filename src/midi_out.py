@@ -3,9 +3,10 @@
 from __future__ import annotations
 
 import heapq
+import re
 import threading
 import time
-from typing import Iterable
+from typing import Any, Iterable
 
 import mido
 
@@ -22,6 +23,167 @@ VOICES: dict[str, int | None] = {
     "strings": 48,
     "pad": 88,
 }
+
+# Friendly aliases for common General MIDI / AI-generated voice names so playback never crashes.
+VOICE_ALIASES: dict[str, int | None] = {
+    "default": None,
+    "none": None,
+    "panel": None,
+    "drums": None,
+    "drum_kit": None,
+    "percussion": None,
+    "acoustic_grand_piano": 0,
+    "grand_piano": 0,
+    "acoustic_piano": 0,
+    "bright_acoustic_piano": 1,
+    "electric_grand": 2,
+    "honky_tonk": 3,
+    "rhodes": 4,
+    "e_piano": 4,
+    "epiano": 4,
+    "ep": 4,
+    "electric_piano_1": 4,
+    "electric_piano_2": 5,
+    "clavinet": 7,
+    "celesta": 8,
+    "glockenspiel": 9,
+    "music_box": 10,
+    "vibraphone": 11,
+    "marimba": 12,
+    "xylophone": 13,
+    "drawbar_organ": 16,
+    "percussive_organ": 17,
+    "rock_organ": 18,
+    "church_organ": 19,
+    "reed_organ": 20,
+    "accordion": 21,
+    "harmonica": 22,
+    "nylon_guitar": 24,
+    "classical_guitar": 24,
+    "acoustic_guitar": 25,
+    "steel_guitar": 25,
+    "guitar": 25,
+    "jazz_guitar": 26,
+    "clean_guitar": 27,
+    "electric_guitar": 27,
+    "muted_guitar": 28,
+    "overdriven_guitar": 29,
+    "distortion_guitar": 30,
+    "bass": 32,
+    "upright_bass": 32,
+    "finger_bass": 33,
+    "electric_bass": 33,
+    "pick_bass": 34,
+    "fretless_bass": 35,
+    "slap_bass": 36,
+    "synth_bass": 38,
+    "violin": 40,
+    "viola": 41,
+    "cello": 42,
+    "contrabass": 43,
+    "harp": 46,
+    "string_ensemble": 48,
+    "string_ensemble_1": 48,
+    "string_ensemble_2": 49,
+    "synth_strings": 50,
+    "choir": 52,
+    "trumpet": 56,
+    "trombone": 57,
+    "tuba": 58,
+    "french_horn": 60,
+    "brass": 61,
+    "soprano_sax": 64,
+    "alto_sax": 65,
+    "tenor_sax": 66,
+    "baritone_sax": 67,
+    "sax": 65,
+    "oboe": 68,
+    "clarinet": 71,
+    "flute": 73,
+    "pan_flute": 75,
+    "synth_lead": 80,
+    "square_lead": 80,
+    "saw_lead": 81,
+    "synth": 80,
+    "warm_pad": 89,
+    "new_age_pad": 88,
+}
+
+_INT_TOKEN_RE = re.compile(r"-?\d+")
+
+
+def parse_midi_channel(raw: Any, *, one_based: bool = True) -> int:
+    """Parse a MIDI channel from int/float/string (tolerating quotes or prefixes like '\"1\"', 'ch2', 'Channel 10').
+
+    Returns a clamped 0-based MIDI channel index (0..15).
+    """
+    if isinstance(raw, bool):
+        raise ValueError(f"Invalid MIDI channel '{raw}'.")
+    if isinstance(raw, (int, float)):
+        num = int(round(raw))
+    else:
+        cleaned = str(raw).strip(" \t\r\n\"'")
+        m = _INT_TOKEN_RE.search(cleaned)
+        if not m:
+            raise ValueError(f"Invalid MIDI channel '{raw}'. Expected channel 1-16.")
+        num = int(m.group(0))
+    idx = (num - 1) if one_based else num
+    return max(0, min(15, idx))
+
+
+def parse_voice_program(voice: str | int | float | None, *, strict: bool = False) -> int | None:
+    """Resolve a SixthSense voice name, GM alias, or numeric program (0..127) into a GM program number.
+
+    Returns None for 'keep' / percussion / no-op (or unknown names when strict=False).
+    """
+    if voice is None or isinstance(voice, bool):
+        return None
+    if isinstance(voice, (int, float)):
+        return max(0, min(127, int(round(voice))))
+
+    cleaned = str(voice).strip(" \t\r\n\"'")
+    if not cleaned:
+        return None
+    if cleaned.isdigit():
+        return max(0, min(127, int(cleaned)))
+
+    norm = re.sub(r"[\s\-]+", "_", cleaned.lower())
+    if norm in VOICES:
+        return VOICES[norm]
+    if norm in VOICE_ALIASES:
+        return VOICE_ALIASES[norm]
+
+    # Friendly substring fallback for verbose GM names (e.g. "warm_electric_piano" or "acoustic_nylon_guitar").
+    if "drum" in norm or "perc" in norm:
+        return None
+    if "electric" in norm and "piano" in norm:
+        return 4
+    if "bright" in norm and "piano" in norm:
+        return 1
+    if "piano" in norm:
+        return 0
+    if "organ" in norm:
+        return 16
+    if "bass" in norm:
+        return 32
+    if "string" in norm:
+        return 48
+    if "pad" in norm:
+        return 88
+    if "guitar" in norm:
+        return 25
+    if "sax" in norm:
+        return 65
+    if "flute" in norm:
+        return 73
+    if "brass" in norm or "trumpet" in norm:
+        return 56
+    if "synth" in norm:
+        return 80
+
+    if strict:
+        raise ValueError(f"Unknown voice '{voice}'. Choose from: {', '.join(VOICES)}")
+    return None
 
 
 def midi_to_note_name(midi_note: int) -> str:
@@ -172,21 +334,14 @@ class MidiOutput:
             self._touched_channels.add(next_ch)
 
     def set_voice(self, voice: str | int | None, channel: int | None = None) -> None:
-        """Send a General MIDI Program Change on channel (default: primary), or skip if 'keep'."""
+        """Send a General MIDI Program Change on channel (default: primary), or skip if 'keep'/unmapped."""
         if voice is None:
             return
         with self._lock:
             ch = self._resolve_ch(channel)
-            if isinstance(voice, str):
-                key = voice.lower().strip()
-                if key not in VOICES:
-                    raise ValueError(f"Unknown voice '{voice}'. Choose from: {', '.join(VOICES)}")
-                program = VOICES[key]
-                if program is None:
-                    return
-            else:
-                program = int(voice)
-
+            program = parse_voice_program(voice, strict=False)
+            if program is None:
+                return
             if self._port is not None:
                 self._port.send(mido.Message("program_change", channel=ch, program=program))
 

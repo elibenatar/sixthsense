@@ -941,6 +941,97 @@ class TestSixthSense(unittest.TestCase):
             self.assertEqual(replayed["total_beats"], 8.0)
             seq.stop()
 
+    def test_quoted_channel_voices_aliases_error_surfacing_and_midi_trim(self) -> None:
+        from pathlib import Path
+        import tempfile
+        import mido
+        from rich.console import Console
+        from src.dashboard import render_ai_studio
+        from src.midi_out import parse_midi_channel, parse_voice_program
+        from src.sequencer import BackgroundSequencer, SequencerStatus
+
+        # 1. Resilient channel & voice parsers handle quoted keys, prefixes, GM aliases, and unknown names.
+        self.assertEqual(parse_midi_channel('"1"'), 0)
+        self.assertEqual(parse_midi_channel("ch2"), 1)
+        self.assertEqual(parse_midi_channel("Channel 10"), 9)
+        self.assertEqual(parse_voice_program("acoustic_grand_piano"), 0)
+        self.assertEqual(parse_voice_program('"4"'), 4)
+        self.assertIsNone(parse_voice_program("drums"))
+        self.assertEqual(parse_voice_program("made_up_synth_xyz"), 80)
+        self.assertIsNone(parse_voice_program("totally_unknown_xyz"))
+
+        # 2. Exact regression for `channel_voices={'"1"': ...}` + `[S]` save_last() never crashes background thread!
+        with MidiOutput(dry_run=True) as midi:
+            seq = BackgroundSequencer(midi)
+            res = seq.play_arrangement(
+                notes=[["C4", 0.0, 0.25, 85, '"1"'], ["E4", 0.0, 0.25, 82, "ch2"]],
+                bpm=220.0,
+                title="Quoted Channels Regression",
+                voice="acoustic_grand_piano",
+                channel_voices={'"1"': "grand_piano", "ch2": "electric_bass", "10": "drums", "bad": "unknown"},
+                wait=True,
+            )
+            self.assertEqual(res["note_count"], 2)
+            st = seq.status()
+            self.assertIsNone(st.last_error)
+            self.assertEqual(st.current_beat, st.total_beats)
+
+            with tempfile.TemporaryDirectory() as tmp:
+                saved = seq.save_last(songs_dir=tmp)
+                self.assertTrue(saved.exists())
+
+                # 3. Leading silence (>0.25s) in .mid files is trimmed so playback starts immediately.
+                lead_mid = Path(tmp) / "leading_silence.mid"
+                mf = mido.MidiFile(ticks_per_beat=480)
+                tr = mido.MidiTrack()
+                mf.tracks.append(tr)
+                tr.append(mido.MetaMessage("set_tempo", tempo=mido.bpm2tempo(120), time=0))
+                tr.append(mido.Message("note_on", note=60, velocity=80, time=4800))  # 5.0s dead silence!
+                tr.append(mido.Message("note_off", note=60, velocity=0, time=240))  # 0.25s note
+                tr.append(mido.MetaMessage("end_of_track", time=0))
+                mf.save(str(lead_mid))
+
+                trimmed = seq.play_midi_file(lead_mid, wait=True)
+                self.assertLess(trimmed["duration_sec"], 1.5)
+                self.assertIsNone(seq.status().last_error)
+            seq.stop()
+
+        # 4. Fixed-height AI Studio renders errors cleanly without wrapping even with 12 active notes at width=80.
+        console = Console(width=80, record=True)
+        err_status = SequencerStatus(
+            playing=False,
+            kind="idle",
+            title="Broken Track",
+            bpm=100.0,
+            loop=False,
+            current_beat=0.0,
+            total_beats=16.0,
+            last_error="RuntimeError: MIDI device unplugged",
+        )
+        panel_empty = render_ai_studio(
+            err_status,
+            ChordDetection(None, None, None, 0.0, 0.0, False, None),
+            set(),
+            "Very Long Wireless Headset Microphone Name (WASAPI)",
+            "CASIO USB-MIDI 1",
+            "piano",
+            last_ai_command="play_arrangement(A Very Long Song Title That Could Otherwise Wrap)",
+        )
+        panel_full = render_ai_studio(
+            err_status,
+            ChordDetection(None, None, None, 0.0, 0.0, False, None),
+            set(range(48, 66)),  # 18 simultaneous notes!
+            "Very Long Wireless Headset Microphone Name (WASAPI)",
+            "CASIO USB-MIDI 1",
+            "piano",
+            last_ai_command="play_arrangement(A Very Long Song Title That Could Otherwise Wrap)",
+        )
+        lines_empty = len(list(console.render_lines(panel_empty)))
+        lines_full = len(list(console.render_lines(panel_full)))
+        self.assertEqual(lines_empty, lines_full)
+        console.print(panel_full)
+        self.assertIn("Playback error:", console.export_text())
+
 
 if __name__ == "__main__":
     unittest.main()
