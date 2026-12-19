@@ -314,6 +314,8 @@ def render_ai_studio(
     voice: str,
     channel: int = 1,
     has_loaded_track: bool = False,
+    saved_count: int = 0,
+    saved_label: str = "",
     bridge_url: str | None = None,
     last_ai_command: str = "",
     listen_remaining: float = 0.0,
@@ -397,6 +399,12 @@ def render_ai_studio(
     if status_text:
         info.add_row(Text(f"Session     : {status_text}", style="bold yellow"))
     info.add_row(Text(f"Piano Notes : {notes_str}", style="bold green"))
+    lib_str = (
+        f"{saved_count} saved song{'s' if saved_count != 1 else ''} in songs/{f' · {saved_label}' if saved_label else ''}"
+        if saved_count > 0
+        else "Empty (press [S] to save a loaded track to songs/)"
+    )
+    info.add_row(Text(f"Library     : {lib_str}", style="dim"))
     info.add_row(Text(f"Audio In    : {audio_name}", style="dim"))
     info.add_row(Text(""))
     info.add_row(Text("AI Studio Controls (press key to toggle / cycle)", style="bold white"))
@@ -409,6 +417,9 @@ def render_ai_studio(
         else ("Replay loaded track" if has_loaded_track else "(No track loaded yet)")
     )
     play_style = "bold yellow" if seq_status.playing else ("bold bright_green" if has_loaded_track else "dim")
+    save_desc = "Save to songs/*.mid" if has_loaded_track else "(No track loaded)"
+    save_style = "bold bright_cyan" if has_loaded_track else "dim"
+    nav_style = "cyan" if saved_count > 0 else "dim"
 
     keys = Table.grid(expand=True, padding=(0, 2))
     keys.add_column(ratio=1)
@@ -418,16 +429,24 @@ def render_ai_studio(
         _control_cell("L", "Loop Track", "ON" if seq_status.loop else "OFF", "green" if seq_status.loop else "dim"),
     )
     keys.add_row(
+        _control_cell("S", "Save Track", save_desc, save_style),
         _control_cell("V", "Voice", voice, "white"),
+    )
+    keys.add_row(
+        _control_cell("N", "Next Saved", f"{saved_count} in songs/" if saved_count else "(none)", nav_style),
+        _control_cell("B", "Prev Saved", "Browse songs/" if saved_count else "(none)", nav_style),
+    )
+    keys.add_row(
         _control_cell("P", "MIDI Port", short_midi, "white"),
-    )
-    keys.add_row(
         _control_cell("C", "Channel", f"Ch {channel}", "white"),
-        _control_cell("T", "Teleprompter", "Open Song-Sheet", "bold bright_cyan"),
     )
     keys.add_row(
+        _control_cell("T", "Teleprompter", "Open Song-Sheet", "bold bright_cyan"),
         _control_cell("I", "Free Jam", "Exit AI Studio", "bold bright_white"),
+    )
+    keys.add_row(
         _control_cell("Q", "Quit", "Exit cleanly", "dim"),
+        Text(""),
     )
 
     outer = Table.grid(expand=True)

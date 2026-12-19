@@ -125,6 +125,7 @@ python -m src.main --wav path\to\guitar.wav --dry-run
 | `--ai-studio` | `False` | Launch directly into the **AI Studio** (MCP Bridge & Sequencer) view. |
 | `--mcp` | `False` | Run SixthSense as an **MCP Server over stdio** for AI clients. |
 | `--bridge-port PORT` | `8765` | Localhost port for the live UI ↔ MCP bridge (`0` disables bridge). |
+| `--songs-dir PATH` | `./songs` | Folder for saved AI `.mid` songs (defaults next to `sixthsense.exe` when compiled). |
 | `--dry-run` | `False` | Run without opening a physical MIDI output port. |
 | `--no-ui` | `False` | Print plain text updates instead of the Rich terminal dashboard. |
 
@@ -132,13 +133,15 @@ python -m src.main --wav path\to\guitar.wav --dry-run
 Press single keys anytime in the terminal (or double-clicked `sixthsense.exe`) without restarting:
 * **Free Jam:** `[T]` Open Teleprompter · `[I]` Open AI Studio · `[M]` Mode · `[S]` Style · `[V]` Voice · `[C]` MIDI Channel · `[P]` MIDI Port · `[G]` Mic Gate · `[E]` Dynamic Energy · `[F]` Feedback Guard · `[L]` Voice Leading · `[H]` Humanize · `[U]` Sustain CC64 · `[7]` +7ths · `[K]` Lock Loop · `[R]` Reset · `[Q]` Quit
 * **Song-Sheet Teleprompter:** `[T]` Back to Free Jam · `[I]` Open AI Studio · `[A]` Cycle Song Presets · `[W]` Write/Paste Custom Chart · `[N]` Next Bar · `[B]` Prev Bar · `[O]` Solo Piano / One Man Band · `[X]` Loop Song · `[S]` Style · `[V]` Voice · `[P]` MIDI Port · `[C]` Channel · `[G]` Mic Gate · `[E]` Dynamic Energy · `[F]` Feedback Guard · `[L]` Voice Leading · `[H]` Humanize · `[U]` Sustain CC64 · `[R]` Restart Song · `[Q]` Quit
-* **AI Studio (MCP):** `[Space]` Play/Replay or Stop AI · `[L]` Loop Track · `[V]` Voice · `[P]` MIDI Port · `[C]` Channel · `[T]` Teleprompter · `[I]` Back to Free Jam · `[Q]` Quit
+* **AI Studio (MCP):** `[Space]` Play/Replay or Stop AI · `[L]` Loop Track · `[S]` Save Track (`songs/*.mid`) · `[N]`/`[B]` Next/Prev Saved Song · `[V]` Voice · `[P]` MIDI Port · `[C]` Channel · `[T]` Teleprompter · `[I]` Back to Free Jam · `[Q]` Quit
 
 ---
 
 ## MCP Server Setup (AI Bandmate Mode)
 
-SixthSense includes a built-in **Model Context Protocol (MCP)** server with **11 musical tools** (`get_status`, `configure_rig`, `play_chord`, `play_progression`, `play_arrangement`, `play_midi_file`, `stop_playback`, `listen_to_guitar`, `load_teleprompter_song`, `control_teleprompter`, `export_midi`).
+SixthSense includes a built-in **Model Context Protocol (MCP)** server with **12 musical tools** (`get_status`, `configure_rig`, `play_chord`, `play_progression`, `play_arrangement`, `play_midi_file`, `stop_playback`, `listen_to_guitar`, `load_teleprompter_song`, `control_teleprompter`, `export_midi`, `list_saved_songs`).
+
+* **Saved Song Library (`songs/`):** Press **`[S]`** inside AI Studio whenever you love an AI composition to save it as a standard `.mid` file in your local `songs/` folder (you can also drop downloaded `.mid` files right into `songs/`!). Browse saved tracks offline with **`[N]`/`[B]`** and hit **`[Space]`** to play, or ask any AI to check `list_saved_songs`.
 
 * **Full-Length Song Support:** `play_midi_file` plays any `.mid` file (unlimited notes / full 3–5 minute pieces) directly on your keyboard, and `play_arrangement` supports compact array notes (`["E4", 0.0, 0.5, 82]`), reusable `sections` + `order` repeats, and live `append=True` stitching with zero gaps between chunks—all replayable with **`[Space]`** in AI Studio!
 

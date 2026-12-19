@@ -16,7 +16,7 @@ from src.analyzer import AudioAnalyzer
 from src.audio_in import LiveAudioStream, list_audio_inputs
 from src.bridge import DEFAULT_BRIDGE_HOST, DEFAULT_BRIDGE_PORT, GuitarListenSession
 from src.midi_out import VOICES, MidiOutput, list_midi_outputs, midi_to_note_name
-from src.sequencer import BackgroundSequencer, export_midi_file
+from src.sequencer import BackgroundSequencer, default_songs_dir, export_midi_file, list_saved_songs
 from src.song_sheet import PRESET_SONGS, SongTeleprompter, parse_chart
 
 try:
@@ -363,6 +363,16 @@ class SixthSenseBackend:
             )
             return {"saved_path": str(out_path.resolve()), "backend_mode": "standalone"}
 
+        if action == "list_saved_songs":
+            folder = default_songs_dir()
+            songs = list_saved_songs(folder)
+            return {
+                "backend_mode": "standalone",
+                "songs_dir": str(folder.resolve()),
+                "count": len(songs),
+                "songs": [{"name": p.stem, "filename": p.name, "path": str(p.resolve())} for p in songs],
+            }
+
         raise ValueError(f"Unknown action '{action}'.")
 
 
@@ -618,6 +628,11 @@ def create_mcp_server(backend: SixthSenseBackend | None = None) -> MCPServer:
                 "channel": channel,
             },
         )
+
+    @server.tool()
+    def list_saved_songs() -> dict[str, Any]:
+        """List all saved .mid songs in the user's local songs/ library so you can inspect or replay them with play_midi_file."""
+        return be.dispatch("list_saved_songs")
 
     return server
 

@@ -6,6 +6,8 @@ from dataclasses import dataclass
 import heapq
 from pathlib import Path
 import re
+import shutil
+import sys
 import threading
 import time
 from typing import Any
@@ -15,7 +17,7 @@ import mido
 from src.accompanist import STYLES, Accompanist, build_voicing
 from src.analyzer import ChordDetection
 from src.band import OneManBand
-from src.midi_out import NOTE_NAMES, MidiOutput
+from src.midi_out import NOTE_NAMES, VOICES, MidiOutput
 from src.song_sheet import parse_chart, parse_chord_token
 
 _FLAT_TO_SHARP = {
@@ -46,6 +48,28 @@ def parse_note_to_midi(note: int | str) -> int:
         raise ValueError(f"Unknown pitch class in note '{note}'.")
     midi_num = (int(oct_str) + 1) * 12 + _NOTE_TO_PC[sharp]
     return max(0, min(127, midi_num))
+
+
+def default_songs_dir() -> Path:
+    """Return the local songs/ library folder (next to sixthsense.exe when frozen, else ./songs)."""
+    if getattr(sys, "frozen", False):
+        return Path(sys.executable).resolve().parent / "songs"
+    return Path.cwd() / "songs"
+
+
+def list_saved_songs(songs_dir: str | Path | None = None) -> list[Path]:
+    """List saved .mid / .midi files in the local songs library, sorted by name."""
+    folder = Path(songs_dir) if songs_dir is not None else default_songs_dir()
+    if not folder.exists() or not folder.is_dir():
+        return []
+    files = [p for p in folder.iterdir() if p.is_file() and p.suffix.lower() in (".mid", ".midi")]
+    files.sort(key=lambda p: p.name.lower())
+    return files
+
+
+def _slugify_song_name(title: str) -> str:
+    cleaned = re.sub(r"[^A-Za-z0-9._-]+", "_", title.strip()).strip("._-")
+    return cleaned[:64] or "ai_track"
 
 
 def normalize_note_item(item: dict[str, Any] | list[Any] | tuple[Any, ...]) -> dict[str, Any]:
@@ -827,6 +851,121 @@ class BackgroundSequencer:
             "loop": loop,
         }
 
+    def load_midi_file(self, path: str | Path, title: str | None = None) -> dict[str, Any]:
+        """Load a saved .mid file into ready-to-play state (press [Space] to play) without blasting audio."""
+        mid_path = Path(path)
+        if not mid_path.exists():
+            raise ValueError(f"MIDI file not found: {mid_path}")
+        mid = mido.MidiFile(str(mid_path))
+        merged = mido.merge_tracks(mid.tracks)
+        tempo = 500000
+        first_bpm: float | None = None
+        abs_sec = 0.0
+        note_count = 0
+        for msg in merged:
+            if msg.time:
+                abs_sec += mido.tick2second(msg.time, mid.ticks_per_beat, tempo)
+            if msg.is_meta and msg.type == "set_tempo":
+                tempo = msg.tempo
+                if first_bpm is None:
+                    first_bpm = mido.tempo2bpm(tempo)
+            elif msg.type == "note_on" and msg.velocity > 0:
+                note_count += 1
+
+        bpm_val = max(40.0, min(240.0, float(first_bpm or 120.0)))
+        total_sec = max(0.5, abs_sec)
+        total_beats = max(1.0, total_sec * (bpm_val / 60.0))
+        display_title = title or mid_path.stem
+
+        self.stop()
+        with self._lock:
+            self._title = display_title
+            self._bpm = bpm_val
+            self._total_beats = total_beats
+            self._current_beat = 0.0
+            self._last_playback = (
+                "midi_file",
+                {
+                    "path": str(mid_path.resolve()),
+                    "title": display_title,
+                    "tempo_scale": 1.0,
+                    "loop": self._loop,
+                    "wait": False,
+                },
+            )
+        return {
+            "title": display_title,
+            "path": str(mid_path.resolve()),
+            "note_count": note_count,
+            "duration_sec": round(total_sec, 2),
+            "bpm": round(bpm_val, 1),
+        }
+
+    def save_last(self, songs_dir: str | Path | None = None, name: str | None = None) -> Path:
+        """Save the currently loaded/last AI arrangement, progression, chord, or MIDI file into songs/."""
+        with self._lock:
+            if self._last_playback is None:
+                raise ValueError("No AI arrangement loaded yet to save.")
+            kind, saved = self._last_playback
+            kwargs = dict(saved)
+            cur_title = self._title or "ai_track"
+
+        folder = Path(songs_dir) if songs_dir is not None else default_songs_dir()
+        folder.mkdir(parents=True, exist_ok=True)
+
+        if kind == "midi_file":
+            src_path = Path(kwargs["path"]).resolve()
+            if src_path.parent == folder.resolve() and name is None:
+                return src_path
+            base = _slugify_song_name(name or kwargs.get("title") or src_path.stem)
+            dst = folder / f"{base}.mid"
+            idx = 2
+            while dst.exists() and dst.resolve() != src_path:
+                dst = folder / f"{base}_{idx}.mid"
+                idx += 1
+            shutil.copy2(src_path, dst)
+            return dst
+
+        base = _slugify_song_name(name or kwargs.get("title") or cur_title)
+        dst = folder / f"{base}.mid"
+        idx = 2
+        while dst.exists():
+            dst = folder / f"{base}_{idx}.mid"
+            idx += 1
+
+        voice_raw = kwargs.get("voice")
+        voice_prog = VOICES.get(voice_raw) if isinstance(voice_raw, str) else voice_raw
+
+        if kind == "arrangement":
+            return export_midi_file(
+                output_path=dst,
+                bpm=float(kwargs.get("bpm", 100.0)),
+                notes=kwargs.get("notes"),
+                channel=self.midi.channel + 1,
+                voice_program=voice_prog,
+                channel_voices=kwargs.get("channel_voices"),
+                sustain_events=kwargs.get("sustain_events"),
+            )
+        if kind == "progression":
+            return export_midi_file(
+                output_path=dst,
+                bpm=float(kwargs.get("bpm", 90.0)),
+                chords=str(kwargs.get("chords", "")),
+                bars_per_chord=float(kwargs.get("bars_per_chord", 1.0)),
+                channel=self.midi.channel + 1,
+                voice_program=voice_prog,
+            )
+        if kind == "chord":
+            return export_midi_file(
+                output_path=dst,
+                bpm=float(kwargs.get("bpm", 90.0)),
+                chords=str(kwargs.get("chord", "C")),
+                bars_per_chord=max(0.25, float(kwargs.get("duration_beats", 4.0)) / 4.0),
+                channel=self.midi.channel + 1,
+                voice_program=voice_prog,
+            )
+        raise ValueError(f"Unsupported playback kind '{kind}' for saving.")
+
 
 def export_midi_file(
     output_path: str | Path,
@@ -836,6 +975,8 @@ def export_midi_file(
     bars_per_chord: float = 1.0,
     channel: int = 1,
     voice_program: int | None = None,
+    channel_voices: dict[int | str, str | int] | None = None,
+    sustain_events: list[dict[str, Any]] | None = None,
 ) -> Path:
     """Export an AI arrangement or chord progression to a standard Type-1 .mid file."""
     out_path = Path(output_path)
@@ -852,6 +993,12 @@ def export_midi_file(
     default_ch = max(0, min(15, int(channel) - 1))
     if voice_program is not None:
         track.append(mido.Message("program_change", channel=default_ch, program=int(voice_program), time=0))
+    if channel_voices:
+        for ch_k, v_val in channel_voices.items():
+            ch_i = max(0, min(15, int(ch_k) - 1))
+            prog = VOICES.get(v_val) if isinstance(v_val, str) else int(v_val)
+            if prog is not None:
+                track.append(mido.Message("program_change", channel=ch_i, program=int(prog), time=0))
 
     events: list[tuple[int, int, mido.Message]] = []  # (abs_tick, order, msg)
 
@@ -864,8 +1011,15 @@ def export_midi_file(
             vel = item["velocity"]
             ch_raw = item.get("channel")
             ch_idx = default_ch if ch_raw is None else max(0, min(15, int(ch_raw) - 1))
-            events.append((start_tick, 1, mido.Message("note_on", channel=ch_idx, note=m_note, velocity=vel, time=0)))
+            events.append((start_tick, 2, mido.Message("note_on", channel=ch_idx, note=m_note, velocity=vel, time=0)))
             events.append((start_tick + dur_tick, 0, mido.Message("note_off", channel=ch_idx, note=m_note, velocity=0, time=0)))
+        for ev in sustain_events or []:
+            sb = max(0.0, float(ev.get("beat", ev.get("start_beat", 0.0))))
+            s_tick = int(round(sb * ticks_per_beat))
+            ch_raw = ev.get("channel")
+            ch_idx = default_ch if ch_raw is None else max(0, min(15, int(ch_raw) - 1))
+            val = 127 if bool(ev.get("down", True)) else 0
+            events.append((s_tick, 1, mido.Message("control_change", channel=ch_idx, control=64, value=val, time=0)))
     elif chords:
         slots = parse_chart(chords)
         if not slots:

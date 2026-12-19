@@ -8,8 +8,9 @@ venv/
 dist/
 build/
 
-# Audio recordings / local samples
+# Audio recordings / local samples / saved MIDI songs
 samples/*.wav
+songs/
 *.wav
 *.mp3
 

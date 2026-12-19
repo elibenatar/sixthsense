@@ -666,12 +666,13 @@ class TestSixthSense(unittest.TestCase):
 
     def test_local_bridge_and_ai_studio_view(self) -> None:
         import json
+        import tempfile
         import urllib.request
         from src.bridge import LocalBridgeServer
         from src.dashboard import render_ai_studio
         from src.main import LiveControlState
 
-        with MidiOutput(dry_run=True) as midi:
+        with tempfile.TemporaryDirectory() as tmp_songs, MidiOutput(dry_run=True) as midi:
             analyzer = AudioAnalyzer(sample_rate=44100)
             ctrl = LiveControlState(
                 mode="strum_lock",
@@ -688,6 +689,7 @@ class TestSixthSense(unittest.TestCase):
                 band=OneManBand(style="ballad"),
                 trader=RiffTrader(),
                 looper=ChordLooper(),
+                songs_dir=tmp_songs,
             )
             bridge = LocalBridgeServer(ctrl.dispatch_bridge, port=0)
             self.assertTrue(bridge.start())
@@ -737,12 +739,27 @@ class TestSixthSense(unittest.TestCase):
                 ctrl.handle_key(" ", now=1.6)
                 self.assertTrue(ctrl.sequencer.is_playing)
 
-                # [L] toggles loop ON/OFF inside AI Studio; hidden keys like [S] do nothing.
-                prev_style = ctrl.style
-                ctrl.handle_key("s", now=1.65)
-                self.assertEqual(ctrl.style, prev_style)
+                # [L] toggles loop ON/OFF; [S] saves track to songs/; [N]/[B] browse saved songs; hidden [G] ignored.
+                prev_gate = ctrl.gate
+                ctrl.handle_key("g", now=1.65)
+                self.assertEqual(ctrl.gate, prev_gate)
                 ctrl.handle_key("l", now=1.7)
                 self.assertTrue(ctrl.sequencer.status().loop)
+
+                ctrl.handle_key("s", now=1.75)
+                self.assertEqual(len(ctrl._saved_songs), 1)
+                self.assertTrue(ctrl._saved_songs[0].exists())
+
+                lib_res = post("list_saved_songs", {})
+                self.assertTrue(lib_res["ok"])
+                self.assertEqual(lib_res["data"]["count"], 1)
+
+                # Browse with [N] loads saved .mid cleanly ready for [Space] playback!
+                ctrl.handle_key("n", now=1.8)
+                self.assertFalse(ctrl.sequencer.is_playing)
+                self.assertTrue(ctrl.sequencer.has_last_playback)
+                ctrl.handle_key(" ", now=1.85)
+                self.assertTrue(ctrl.sequencer.is_playing)
 
                 # POST /stop halts AI sequencer.
                 res_stop = post("stop", {})
@@ -791,6 +808,7 @@ class TestSixthSense(unittest.TestCase):
                 "load_teleprompter_song",
                 "control_teleprompter",
                 "export_midi",
+                "list_saved_songs",
             }
             self.assertEqual(tool_names, expected)
 

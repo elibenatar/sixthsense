@@ -18,7 +18,7 @@ from src.bridge import DEFAULT_BRIDGE_PORT, GuitarListenSession, LocalBridgeServ
 from src.dashboard import render_ai_studio, render_dashboard, render_teleprompter
 from src.midi_out import VOICES, MidiOutput, find_casio_port, list_midi_outputs, midi_to_note_name
 from src.riff_trader import TRADE_MODES, ChordLooper, RiffTrader
-from src.sequencer import BackgroundSequencer, export_midi_file
+from src.sequencer import BackgroundSequencer, default_songs_dir, export_midi_file, list_saved_songs
 from src.song_sheet import PRESET_SONGS, SongTeleprompter, parse_chart
 
 try:
@@ -58,6 +58,7 @@ class LiveControlState:
         teleprompter: SongTeleprompter | None = None,
         preset_key: str = "let_it_be",
         tp_use_band: bool | None = None,
+        songs_dir: Path | str | None = None,
     ) -> None:
         self.mode_idx = ALL_MODES.index(mode) if mode in ALL_MODES else 0
         self.style_idx = STYLES.index(style) if style in STYLES else 1
@@ -92,6 +93,9 @@ class LiveControlState:
         self.trader = trader
         self.looper = looper
         self.sequencer = BackgroundSequencer(midi)
+        self.songs_dir: Path = Path(songs_dir) if songs_dir is not None else default_songs_dir()
+        self._saved_songs: list[Path] = list_saved_songs(self.songs_dir)
+        self._saved_idx: int = -1
         self.listen_session: GuitarListenSession | None = None
         self.last_ai_command: str = ""
         self.should_quit = False
@@ -136,6 +140,41 @@ class LiveControlState:
         else:
             self.analyzer.tracking_mode = self.mode if self.mode in TRACKING_MODES else "strum_lock"
             self.analyzer.include_sevenths = self.include_sevenths
+
+    def refresh_saved_songs(self) -> list[Path]:
+        """Refresh the list of saved .mid files in self.songs_dir."""
+        self._saved_songs = list_saved_songs(self.songs_dir)
+        if not self._saved_songs:
+            self._saved_idx = -1
+        elif self._saved_idx >= len(self._saved_songs):
+            self._saved_idx = 0
+        return self._saved_songs
+
+    def saved_library_label(self) -> str:
+        if 0 <= self._saved_idx < len(self._saved_songs):
+            return f"[{self._saved_idx + 1}/{len(self._saved_songs)}] {self._saved_songs[self._saved_idx].stem}"
+        return ""
+
+    def browse_saved_song(self, delta: int, now: float) -> None:
+        """Step forward/backward through saved .mid songs in songs/ and load ready for [Space]."""
+        songs = self.refresh_saved_songs()
+        if not songs:
+            self.set_notice(f"No saved .mid files in {self.songs_dir.name}/ yet", now)
+            return
+        if self._saved_idx < 0:
+            self._saved_idx = 0 if delta >= 0 else len(songs) - 1
+        else:
+            self._saved_idx = (self._saved_idx + delta) % len(songs)
+        target = songs[self._saved_idx]
+        try:
+            info = self.sequencer.load_midi_file(target)
+            self.set_notice(
+                f"Loaded [{self._saved_idx + 1}/{len(songs)}] {info['title']} ({info['duration_sec']:.0f}s) — press [Space] to play",
+                now,
+                duration=4.0,
+            )
+        except Exception as exc:
+            self.set_notice(f"Could not load {target.name}: {exc}", now)
 
     def reset_outputs(self) -> None:
         """Silence all musical generators and any running AI sequencer without losing settings."""
@@ -423,9 +462,18 @@ class LiveControlState:
                 bars_per_chord=float(payload.get("bars_per_chord", 1.0)),
                 channel=int(payload.get("channel", self.channel + 1)),
             )
+            self.refresh_saved_songs()
             self.last_ai_command = f"export_midi({out_path.name})"
             self.set_notice(f"Exported MIDI -> {out_path.name}", now)
             return {"saved_path": str(out_path.resolve())}
+
+        if action == "list_saved_songs":
+            songs = self.refresh_saved_songs()
+            return {
+                "songs_dir": str(self.songs_dir.resolve()),
+                "count": len(songs),
+                "songs": [{"name": p.stem, "filename": p.name, "path": str(p.resolve())} for p in songs],
+            }
 
         raise ValueError(f"Unknown bridge action '{action}'.")
 
@@ -530,6 +578,25 @@ class LiveControlState:
             if k == "l":
                 loop_on = self.sequencer.toggle_loop()
                 self.set_notice(f"AI Loop -> {'ON' if loop_on else 'OFF'}", now)
+                return
+            if k == "s":
+                if not self.sequencer.has_last_playback:
+                    self.set_notice("No AI arrangement loaded yet to save", now)
+                    return
+                try:
+                    saved_path = self.sequencer.save_last(self.songs_dir)
+                    songs = self.refresh_saved_songs()
+                    if saved_path in songs:
+                        self._saved_idx = songs.index(saved_path)
+                    self.set_notice(f"Saved -> {self.songs_dir.name}/{saved_path.name}", now, duration=3.5)
+                except Exception as exc:
+                    self.set_notice(f"Save error: {exc}", now)
+                return
+            if k == "n":
+                self.browse_saved_song(+1, now)
+                return
+            if k == "b":
+                self.browse_saved_song(-1, now)
                 return
             if k == "v":
                 self.voice_idx = (self.voice_idx + 1) % len(VOICE_KEYS)
@@ -764,6 +831,12 @@ def _parse_args() -> argparse.Namespace:
         default=DEFAULT_BRIDGE_PORT,
         help=f"Localhost port for MCP bridge (default: {DEFAULT_BRIDGE_PORT}; 0 disables bridge).",
     )
+    parser.add_argument(
+        "--songs-dir",
+        type=str,
+        default=None,
+        help="Folder for saved AI MIDI songs (default: ./songs or next to sixthsense.exe).",
+    )
     parser.add_argument("--no-ui", action="store_true", help="Disable the Rich live dashboard and print plain logs.")
     return parser.parse_args()
 
@@ -935,6 +1008,7 @@ def main() -> None:
                 teleprompter=teleprompter,
                 preset_key=args.preset or PRESET_KEYS[0],
                 tp_use_band=args.mode == "one_man_band",
+                songs_dir=args.songs_dir,
             )
             bridge: LocalBridgeServer | None = None
             if args.bridge_port > 0:
@@ -1071,6 +1145,8 @@ def main() -> None:
                                 ctrl.voice,
                                 channel=ctrl.channel + 1,
                                 has_loaded_track=ctrl.sequencer.has_last_playback,
+                                saved_count=len(ctrl._saved_songs),
+                                saved_label=ctrl.saved_library_label(),
                                 bridge_url=bridge.url if (bridge and bridge.is_running) else None,
                                 last_ai_command=ctrl.last_ai_command,
                                 listen_remaining=ls.remaining_sec() if ls else 0.0,
