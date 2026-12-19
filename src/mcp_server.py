@@ -186,6 +186,9 @@ class SixthSenseBackend:
                     "loop": st.loop,
                     "current_beat": st.current_beat,
                     "total_beats": st.total_beats,
+                    "elapsed_sec": st.elapsed_sec,
+                    "total_sec": st.total_sec,
+                    "progress": st.progress,
                     "current_chord": st.current_chord,
                 },
             }

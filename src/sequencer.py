@@ -60,6 +60,9 @@ class SequencerStatus:
     current_beat: float
     total_beats: float
     current_chord: str | None = None
+    elapsed_sec: float = 0.0
+    total_sec: float = 0.0
+    progress: float = 0.0
 
 
 class BackgroundSequencer:
@@ -80,6 +83,7 @@ class BackgroundSequencer:
         self._current_beat: float = 0.0
         self._total_beats: float = 0.0
         self._current_chord: str | None = None
+        self._pass_start: float | None = None
 
     @property
     def is_playing(self) -> bool:
@@ -88,15 +92,26 @@ class BackgroundSequencer:
 
     def status(self) -> SequencerStatus:
         with self._lock:
+            beat_sec = 60.0 / max(40.0, self._bpm)
+            if self._playing and self._pass_start is not None:
+                live_beat = min(self._total_beats, max(0.0, (time.monotonic() - self._pass_start) / beat_sec))
+            else:
+                live_beat = self._current_beat
+            total_sec = self._total_beats * beat_sec if self._total_beats > 0.0 else 0.0
+            elapsed_sec = min(total_sec, live_beat * beat_sec) if total_sec > 0.0 else 0.0
+            progress = min(1.0, live_beat / self._total_beats) if self._total_beats > 0.0 else 0.0
             return SequencerStatus(
                 playing=self._playing,
                 kind=self._kind,
                 title=self._title,
                 bpm=self._bpm,
                 loop=self._loop,
-                current_beat=round(self._current_beat, 2),
+                current_beat=round(live_beat, 2),
                 total_beats=round(self._total_beats, 2),
                 current_chord=self._current_chord,
+                elapsed_sec=round(elapsed_sec, 2),
+                total_sec=round(total_sec, 2),
+                progress=round(progress, 4),
             )
 
     def stop(self) -> None:
@@ -109,6 +124,7 @@ class BackgroundSequencer:
             self._playing = False
             self._kind = "idle"
             self._current_beat = 0.0
+            self._pass_start = None
             self._current_chord = None
 
         if worker is not None and worker is not threading.current_thread() and worker.is_alive():
@@ -128,6 +144,7 @@ class BackgroundSequencer:
             self._loop = bool(loop)
             self._current_beat = 0.0
             self._total_beats = max(0.25, float(total_beats))
+            self._pass_start = time.monotonic()
             self._current_chord = None
             stop_ev = self._stop_event
             th = threading.Thread(
@@ -148,6 +165,9 @@ class BackgroundSequencer:
                 if self._gen == gen:
                     self._playing = False
                     self._kind = "idle"
+                    self._pass_start = None
+                    if not stop_ev.is_set():
+                        self._current_beat = self._total_beats
                     self._current_chord = None
             if not stop_ev.is_set():
                 self.midi.release_active_notes()
@@ -191,6 +211,9 @@ class BackgroundSequencer:
                 self.midi.set_sustain(True)
             self.midi.play_notes([bass, *notes], velocity=velocity, roll_sec=0.008)
             start_t = time.monotonic()
+            with self._lock:
+                if self._gen == gen:
+                    self._pass_start = start_t
             total_sec = dur_beats * (60.0 / bpm_val)
             while not stop_ev.is_set():
                 elapsed = time.monotonic() - start_t
@@ -265,6 +288,9 @@ class BackgroundSequencer:
 
             while not stop_ev.is_set():
                 pass_start = time.monotonic()
+                with self._lock:
+                    if self._gen == gen:
+                        self._pass_start = pass_start
                 for idx, slot in enumerate(slots):
                     if stop_ev.is_set():
                         break
@@ -380,6 +406,9 @@ class BackgroundSequencer:
             beat_sec = 60.0 / bpm_val
             while not stop_ev.is_set():
                 pass_start = time.monotonic()
+                with self._lock:
+                    if self._gen == gen:
+                        self._pass_start = pass_start
                 # Priority queue of (due_time, order_tiebreak, event_type, ch, val1, val2)
                 # Order: note_off (0) before sustain (1) before note_on (2) at identical beats.
                 pq: list[tuple[float, int, int, str, int | None, int, int]] = []

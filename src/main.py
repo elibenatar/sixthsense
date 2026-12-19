@@ -198,6 +198,9 @@ class LiveControlState:
                     "loop": seq.loop,
                     "current_beat": seq.current_beat,
                     "total_beats": seq.total_beats,
+                    "elapsed_sec": seq.elapsed_sec,
+                    "total_sec": seq.total_sec,
+                    "progress": seq.progress,
                     "current_chord": seq.current_chord,
                 },
             }

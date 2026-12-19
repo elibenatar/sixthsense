@@ -299,6 +299,12 @@ def render_teleprompter(
     )
 
 
+def _fmt_mmss(seconds: float) -> str:
+    """Format seconds as M:SS (e.g. 0:14, 1:32)."""
+    total = max(0, int(round(seconds)))
+    return f"{total // 60}:{total % 60:02d}"
+
+
 def render_ai_studio(
     seq_status,
     detection: ChordDetection,
@@ -328,23 +334,51 @@ def render_ai_studio(
         frac = max(0.0, min(1.0, (listen_total - listen_remaining) / listen_total))
         left.add_row(Text("AI Guitar Listener", style="bold yellow"))
         left.add_row(Text(f"  LISTENING ({listen_remaining:.1f}s left)...  ", style="bold black on yellow"))
-        left.add_row(_meter_bar(frac, width=26, filled_style="yellow"))
+        left.add_row(_meter_bar(frac, width=30, filled_style="yellow"))
     elif seq_status.playing:
-        progress = seq_status.current_beat / max(0.25, seq_status.total_beats)
+        progress = max(0.0, min(1.0, getattr(seq_status, "progress", seq_status.current_beat / max(0.25, seq_status.total_beats))))
+        pct = int(round(progress * 100))
+        beat_sec = 60.0 / max(40.0, seq_status.bpm)
+        elapsed_sec = getattr(seq_status, "elapsed_sec", seq_status.current_beat * beat_sec)
+        total_sec = getattr(seq_status, "total_sec", seq_status.total_beats * beat_sec)
+        total_bars = max(1, int(round(seq_status.total_beats / 4.0)))
+        curr_bar = min(total_bars, int(seq_status.current_beat // 4.0) + 1)
         chord_tag = f"  [{seq_status.current_chord}]" if seq_status.current_chord else ""
         loop_tag = " · LOOP" if seq_status.loop else ""
         left.add_row(Text(f"AI Now Playing ({seq_status.kind.upper()}{loop_tag})", style="bold magenta"))
         left.add_row(Text(f"  {seq_status.title}{chord_tag}  ", style="bold bright_cyan"))
         left.add_row(
             Text.assemble(
-                _meter_bar(progress, width=24, filled_style="magenta"),
-                (f"  Beat {seq_status.current_beat:.1f}/{seq_status.total_beats:.1f} · {seq_status.bpm:.0f} BPM", "dim"),
+                (f"{_fmt_mmss(elapsed_sec)} ", "bold white"),
+                _meter_bar(progress, width=30, filled_style="bright_magenta"),
+                (f" {_fmt_mmss(total_sec)}  ({pct}%)", "bold white"),
+            )
+        )
+        left.add_row(
+            Text(
+                f"Bar {curr_bar}/{total_bars} · Beat {seq_status.current_beat:.1f}/{seq_status.total_beats:.1f} · {seq_status.bpm:.0f} BPM",
+                style="dim",
             )
         )
     else:
         left.add_row(Text("AI Studio Status", style="bold magenta"))
         left.add_row(Text("  IDLE — Ready for MCP / AI commands  ", style="bold white"))
-        left.add_row(Text("Ask your AI to play a song, loop a band, or listen to your guitar!", style="dim"))
+        if seq_status.title and seq_status.total_beats > 0:
+            progress = max(0.0, min(1.0, getattr(seq_status, "progress", 0.0)))
+            pct = int(round(progress * 100))
+            beat_sec = 60.0 / max(40.0, seq_status.bpm)
+            elapsed_sec = getattr(seq_status, "elapsed_sec", seq_status.current_beat * beat_sec)
+            total_sec = getattr(seq_status, "total_sec", seq_status.total_beats * beat_sec)
+            state_lbl = "Completed" if pct >= 100 else "Stopped"
+            left.add_row(
+                Text.assemble(
+                    (f"{_fmt_mmss(elapsed_sec)} ", "dim"),
+                    _meter_bar(progress, width=30, filled_style="cyan"),
+                    (f" {_fmt_mmss(total_sec)}  ({state_lbl}: {seq_status.title})", "dim"),
+                )
+            )
+        else:
+            left.add_row(Text("Ask your AI to play a song, loop a band, or listen to your guitar!", style="dim"))
 
     right = Table.grid(padding=(0, 1))
     right.add_row(Text("MCP Local Bridge", style="bold white"))
