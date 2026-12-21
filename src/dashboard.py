@@ -2,13 +2,205 @@
 
 from __future__ import annotations
 
+import ctypes
+import io
+import shutil
+import sys
+from typing import Any, TextIO
+
 from rich.align import Align
+from rich.console import Console
+from rich.live import Live
 from rich.panel import Panel
 from rich.table import Table
 from rich.text import Text
 
 from src.analyzer import ChordDetection
 from src.midi_out import midi_to_note_name
+
+_ENABLE_VIRTUAL_TERMINAL_PROCESSING = 0x0004
+_STD_OUTPUT_HANDLE = -11
+
+
+def enable_windows_vt_mode(stream: TextIO | None = None) -> bool:
+    """Enable native VT100/ANSI processing on Windows cmd.exe/conhost so frames render without legacy Win32 flicker."""
+    out = stream if stream is not None else sys.stdout
+    try:
+        if not out.isatty():
+            return False
+    except Exception:
+        return False
+
+    if sys.platform != "win32":
+        return True
+
+    try:
+        kernel32 = ctypes.windll.kernel32  # type: ignore[attr-defined]
+        handle = kernel32.GetStdHandle(_STD_OUTPUT_HANDLE)
+        if handle in (0, -1, None):
+            return False
+        mode = ctypes.c_uint32()
+        if not kernel32.GetConsoleMode(handle, ctypes.byref(mode)):
+            return False
+        if not (mode.value & _ENABLE_VIRTUAL_TERMINAL_PROCESSING):
+            if not kernel32.SetConsoleMode(handle, mode.value | _ENABLE_VIRTUAL_TERMINAL_PROCESSING):
+                return False
+        return True
+    except Exception:
+        return False
+
+
+class FlickerFreeScreen:
+    """Zero-flicker VT100 line-diffing terminal renderer wrapping Rich renderables.
+
+    Unlike Rich's built-in `Live` (which calls ERASE_IN_LINE across every row before redrawing,
+    causing visible blank-frame flashes on Windows cmd.exe), this renderer:
+      1. Enables Windows VT100 mode upfront (avoiding slow legacy Win32 console loops).
+      2. Renders each Rich Panel into an off-screen ANSI buffer.
+      3. Diffs line-by-line against the previous frame and overwrites ONLY changed rows in place
+         within a single atomic stdout.write() wrapped in Synchronized Output (?2026h/?2026l).
+      4. Writes zero bytes when nothing changed on screen.
+    Falls back cleanly to Rich `Live` when VT100 output is unavailable.
+    """
+
+    def __init__(
+        self,
+        renderable: Any,
+        *,
+        console: Console,
+        stream: TextIO | None = None,
+        use_vt: bool | None = None,
+        size_provider=None,
+    ) -> None:
+        self._console = console
+        self._stream: TextIO = stream if stream is not None else sys.stdout
+        self._renderable = renderable
+        self._use_vt = enable_windows_vt_mode(self._stream) if use_vt is None else bool(use_vt)
+        self._size_provider = size_provider
+        self._started = False
+        self._prev_lines: list[str] = []
+        self._prev_size: tuple[int, int] = (0, 0)
+        self._fallback_live: Live | None = None
+
+    @property
+    def using_vt(self) -> bool:
+        return self._use_vt
+
+    def _terminal_size(self) -> tuple[int, int]:
+        if self._size_provider is not None:
+            cols, rows = self._size_provider()
+            return max(40, int(cols)), max(10, int(rows))
+        ts = shutil.get_terminal_size(fallback=(self._console.width or 100, self._console.height or 30))
+        return max(40, int(ts.columns)), max(10, int(ts.lines))
+
+    def _render_to_lines(self, renderable: Any, cols: int, rows: int) -> tuple[list[str], str]:
+        # Leave 1-column right margin when cols > 40 so cmd.exe never hits bottom-right deferred-wrap/scroll,
+        # and trailing \x1b[K never erases the right border character at the final column.
+        render_w = cols - 1 if cols > 40 else cols
+        eol_seq = "\x1b[0m\x1b[K" if render_w < cols else "\x1b[0m"
+        buf = io.StringIO()
+        offscreen = Console(
+            file=buf,
+            force_terminal=True,
+            color_system="truecolor",
+            legacy_windows=False,
+            width=render_w,
+            height=rows,
+            soft_wrap=False,
+        )
+        offscreen.print(renderable, end="")
+        raw = buf.getvalue()
+        lines = raw.splitlines()
+        if len(lines) > rows:
+            lines = lines[:rows]
+        return lines, eol_seq
+
+    def _paint(self, renderable: Any, *, force_full: bool = False) -> bool:
+        cols, rows = self._terminal_size()
+        new_lines, eol_seq = self._render_to_lines(renderable, cols, rows)
+        resized = (cols, rows) != self._prev_size
+
+        chunks: list[str] = []
+        if force_full or resized:
+            if resized and self._prev_size != (0, 0):
+                chunks.append("\x1b[2J")
+            for idx, line in enumerate(new_lines):
+                chunks.append(f"\x1b[{idx + 1};1H{line}{eol_seq}")
+            for idx in range(len(new_lines), len(self._prev_lines)):
+                if idx < rows:
+                    chunks.append(f"\x1b[{idx + 1};1H\x1b[0m\x1b[K")
+        else:
+            max_len = max(len(new_lines), len(self._prev_lines))
+            for idx in range(max_len):
+                old_line = self._prev_lines[idx] if idx < len(self._prev_lines) else None
+                new_line = new_lines[idx] if idx < len(new_lines) else None
+                if old_line == new_line:
+                    continue
+                if new_line is None:
+                    if idx < rows:
+                        chunks.append(f"\x1b[{idx + 1};1H\x1b[0m\x1b[K")
+                else:
+                    chunks.append(f"\x1b[{idx + 1};1H{new_line}{eol_seq}")
+
+        self._prev_lines = new_lines
+        self._prev_size = (cols, rows)
+        if not chunks:
+            return False
+
+        # Wrap atomic line diff in Synchronized Output (?2026h/?2026l); ignored harmlessly on older conhost.
+        payload = "\x1b[?2026h" + "".join(chunks) + "\x1b[?2026l"
+        self._stream.write(payload)
+        self._stream.flush()
+        return True
+
+    def start(self) -> None:
+        if self._started:
+            return
+        self._started = True
+        if not self._use_vt:
+            self._fallback_live = Live(
+                self._renderable,
+                console=self._console,
+                screen=True,
+                auto_refresh=False,
+            )
+            self._fallback_live.start()
+            return
+        self._prev_lines = []
+        self._prev_size = (0, 0)
+        self._stream.write("\x1b[?1049h\x1b[?25l\x1b[2J\x1b[H")
+        self._stream.flush()
+        self._paint(self._renderable, force_full=True)
+
+    def stop(self) -> None:
+        if not self._started:
+            return
+        self._started = False
+        if self._fallback_live is not None:
+            self._fallback_live.stop()
+            self._fallback_live = None
+            return
+        self._prev_lines = []
+        self._prev_size = (0, 0)
+        self._stream.write("\x1b[0m\x1b[?25h\x1b[?1049l")
+        self._stream.flush()
+
+    def update(self, renderable: Any, *, refresh: bool = True) -> None:
+        self._renderable = renderable
+        if not self._started:
+            return
+        if self._fallback_live is not None:
+            self._fallback_live.update(renderable, refresh=refresh)
+            return
+        if refresh:
+            self._paint(renderable)
+
+    def __enter__(self) -> FlickerFreeScreen:
+        self.start()
+        return self
+
+    def __exit__(self, exc_type, exc_val, exc_tb) -> None:
+        self.stop()
 
 
 def _meter_bar(value: float, width: int = 24, filled_style: str = "green") -> Text:

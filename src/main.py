@@ -8,14 +8,13 @@ import sys
 import time
 
 from rich.console import Console
-from rich.live import Live
 
 from src.accompanist import STYLES, Accompanist, build_voicing
 from src.analyzer import TRACKING_MODES, AudioAnalyzer, ChordDetection
 from src.audio_in import LiveAudioStream, WavAudioStream, list_audio_inputs
 from src.band import OneManBand
 from src.bridge import DEFAULT_BRIDGE_PORT, GuitarListenSession, LocalBridgeServer
-from src.dashboard import render_ai_studio, render_dashboard, render_teleprompter
+from src.dashboard import FlickerFreeScreen, render_ai_studio, render_dashboard, render_teleprompter
 from src.midi_out import VOICES, MidiOutput, find_casio_port, list_midi_outputs, midi_to_note_name, parse_midi_channel
 from src.riff_trader import TRADE_MODES, ChordLooper, RiffTrader
 from src.sequencer import BackgroundSequencer, default_songs_dir, export_midi_file, list_saved_songs
@@ -1219,7 +1218,7 @@ def main() -> None:
                             energy_tier=active_tier,
                         )
 
-                    def handle_custom_chart_prompt(live_ctx: Live) -> None:
+                    def handle_custom_chart_prompt(live_ctx: FlickerFreeScreen) -> None:
                         if not ctrl.prompt_custom_chart:
                             return
                         ctrl.prompt_custom_chart = False
@@ -1245,11 +1244,11 @@ def main() -> None:
                         if ctrl.view == "teleprompter"
                         else f"Mode: {ctrl.mode}"
                     )
-                    ui_refresh_interval = 0.10  # 10 Hz steady refresh eliminates Windows cmd.exe flicker
+                    ui_refresh_interval = 0.08  # ~12.5 Hz line-diffed VT100 updates (0 bytes written when unchanged)
                     last_ui_t = 0.0
                     last_ui_sig: tuple = ()
 
-                    def maybe_refresh(live_ctx: Live, det: ChordDetection, status: str, force: bool = False) -> None:
+                    def maybe_refresh(live_ctx: FlickerFreeScreen, det: ChordDetection, status: str, force: bool = False) -> None:
                         nonlocal last_ui_t, last_ui_sig
                         now_ui = time.monotonic()
                         sig = (ctrl.view, status, ctrl.last_ai_command, ctrl.sequencer.is_playing)
@@ -1258,11 +1257,9 @@ def main() -> None:
                             last_ui_t = now_ui
                             last_ui_sig = sig
 
-                    with Live(
+                    with FlickerFreeScreen(
                         render(initial, init_status),
                         console=console,
-                        screen=True,
-                        auto_refresh=False,
                     ) as live:
                         if isinstance(audio, WavAudioStream):
                             sim_t = 0.0

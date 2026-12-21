@@ -1032,6 +1032,70 @@ class TestSixthSense(unittest.TestCase):
         console.print(panel_full)
         self.assertIn("Playback error:", console.export_text())
 
+    def test_flicker_free_vt100_line_diff_screen(self) -> None:
+        import io
+        from rich.console import Console
+        from src.dashboard import FlickerFreeScreen, render_ai_studio
+        from src.sequencer import SequencerStatus
+
+        stream = io.StringIO()
+        console = Console(file=io.StringIO(), width=90, height=30)
+        size = [90, 30]
+        det = ChordDetection(None, None, None, 0.0, 0.0, False, None)
+
+        p1 = render_ai_studio(
+            SequencerStatus(True, "arrangement", "Moonlight", 100.0, False, 4.0, 16.0, elapsed_sec=2.4, total_sec=9.6, progress=0.25),
+            det,
+            {60, 64, 67},
+            "USB Mic",
+            "CASIO USB-MIDI 1",
+            "piano",
+        )
+        p2 = render_ai_studio(
+            SequencerStatus(True, "arrangement", "Moonlight", 100.0, False, 8.0, 16.0, elapsed_sec=4.8, total_sec=9.6, progress=0.50),
+            det,
+            {62, 65, 69},
+            "USB Mic",
+            "CASIO USB-MIDI 1",
+            "piano",
+        )
+
+        with FlickerFreeScreen(p1, console=console, stream=stream, use_vt=True, size_provider=lambda: (size[0], size[1])) as scr:
+            self.assertTrue(scr.using_vt)
+            init_out = stream.getvalue()
+            self.assertIn("\x1b[?1049h", init_out)  # Alternate screen entered
+            self.assertIn("\x1b[?25l", init_out)    # Cursor hidden
+            self.assertIn("\x1b[?2026h", init_out)  # Synchronized update begin
+            self.assertIn("\x1b[?2026l", init_out)  # Synchronized update end
+
+            # Identical frame writes ZERO bytes (no idle redraw flicker!).
+            pos_before_noop = stream.tell()
+            scr.update(p1, refresh=True)
+            self.assertEqual(stream.tell(), pos_before_noop)
+
+            # Updating progress + active notes writes ONLY the changed rows (far fewer than full panel!).
+            pos_before_diff = stream.tell()
+            scr.update(p2, refresh=True)
+            diff_out = stream.getvalue()[pos_before_diff:]
+            self.assertIn("\x1b[?2026h", diff_out)
+            self.assertNotIn("\x1b[2J", diff_out)  # Never wipes screen between frames!
+            # Static title border (row 1) and Quit control row should NOT be re-emitted!
+            self.assertNotIn("\x1b[1;1H", diff_out)
+            self.assertNotIn("Exit cleanly", diff_out)
+            self.assertIn("D4, F4, A4", diff_out)
+
+            # Terminal resize cleanly triggers full repaint at new width.
+            size[0] = 100
+            pos_before_resize = stream.tell()
+            scr.update(p2, refresh=True)
+            resize_out = stream.getvalue()[pos_before_resize:]
+            self.assertIn("\x1b[2J", resize_out)
+            self.assertIn("\x1b[1;1H", resize_out)
+
+        # Exiting restores cursor and leaves alternate screen cleanly.
+        final_out = stream.getvalue()
+        self.assertTrue(final_out.endswith("\x1b[0m\x1b[?25h\x1b[?1049l"))
+
 
 if __name__ == "__main__":
     unittest.main()
